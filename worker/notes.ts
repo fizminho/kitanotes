@@ -225,7 +225,7 @@ async function handleNotes(request: Request, env: AuthEnv & {VAPID_PUBLIC_KEY?:s
     const body = await readJsonBody(request);
     if (!body) return json({ error: "INVALID_NOTE_UPDATE" }, 400);
     const now = new Date().toISOString();
-    const result = await db.prepare("UPDATE notes SET deleted_at=?,updated_at=?,updated_by_user_id=?,version=version+1 WHERE id=? AND workspace_id=? AND deleted_at IS NULL")
+    const result = await db.prepare("UPDATE notes SET deleted_at=?,updated_at=?,updated_by_user_id=? WHERE id=? AND workspace_id=? AND deleted_at IS NULL")
       .bind(now, now, userId, noteId, row.workspace_id).run();
     if(changes(result)===1){
       await db.prepare("INSERT INTO activity_events (id,workspace_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,?,?,'note.deleted','note',?,'{}',?)").bind(crypto.randomUUID(),row.workspace_id,userId,noteId,now).run();
