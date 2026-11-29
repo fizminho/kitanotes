@@ -309,6 +309,8 @@ export default function App() {
   const [eventsLoading, setEventsLoading] = useState(false);
   const [eventsError, setEventsError] = useState("");
   const [eventComposerOpen, setEventComposerOpen] = useState(false);
+  const [pendingNoteCalendarEventId,setPendingNoteCalendarEventId]=useState<string|null>(null);
+  const [pendingNoteCalendarNoteId,setPendingNoteCalendarNoteId]=useState<string|null>(null);
   const [eventTitle, setEventTitle] = useState("");
   const [eventDescription, setEventDescription] = useState("");
   const [eventStart, setEventStart] = useState(() => localDateTime(new Date(Date.now()+25*3600000)));
@@ -878,6 +880,8 @@ export default function App() {
   function openGlobalNote(note:Note){setActiveWorkspaceId(note.workspaceId);setShowArchived(false);setShowTrash(false);setViewingNote(note);setNotes(current=>current.some(item=>item.id===note.id)?current:[note,...current]);}
 
   function startNewNote() {
+    setPendingNoteCalendarEventId(null);
+    setPendingNoteCalendarNoteId(null);
     setEditingNote(null);
     setDraftTitle("");setDraftContent("");setSelectedCategoryId("");
     if(user&&activeWorkspaceId){try{const raw=localStorage.getItem(noteDraftStorageKey(user.id,activeWorkspaceId,null));if(raw){const draft=JSON.parse(raw) as {title?:string;content?:string;categoryId?:string|null;updatedAt?:number};if(Date.now()-(draft.updatedAt??0)<7*24*60*60*1000){setDraftTitle(draft.title??"");setDraftContent(draft.content??"");setSelectedCategoryId(draft.categoryId??"");pushToast("Recovered your unsaved note draft.");}}}catch{/* ignore invalid or unavailable local draft */}}
@@ -885,6 +889,7 @@ export default function App() {
   }
 
   const startEditNote = useCallback((note: Note) => {
+    setPendingNoteCalendarEventId(null);setPendingNoteCalendarNoteId(null);
     setEditingNote(note);setRemoteNoteUpdate(null);setRemoteNoteDeleted(false);setDraftTitle(note.title);setDraftContent(note.content);setSelectedCategoryId(note.categoryId??"");
     if(user){try{const raw=localStorage.getItem(noteDraftStorageKey(user.id,note.workspaceId,note.id));if(raw){const draft=JSON.parse(raw) as {title?:string;content?:string;categoryId?:string|null;updatedAt?:number};if(Date.now()-(draft.updatedAt??0)<7*24*60*60*1000){setDraftTitle(draft.title??note.title);setDraftContent(draft.content??note.content);setSelectedCategoryId(draft.categoryId??note.categoryId??"");pushToast("Recovered your unsaved changes.");}}}catch{/* ignore local draft errors */}}
     setComposerOpen(true);
@@ -957,8 +962,17 @@ export default function App() {
   }
 
   async function copyCurrentNoteDraft(){const category=categories.find(item=>item.id===selectedCategoryId)?.name??"Uncategorised";try{await navigator.clipboard.writeText("Title: "+draftTitle+"\nCategory: "+category+"\n\n"+draftContent);pushToast("Your full note draft was copied.");}catch{pushToast("Clipboard unavailable. Keep this recovery draft open and copy the fields manually.","error");}}
-  async function saveNote() {
+  async function saveNote(withCalendarEvent=false) {
     if (!draftTitle.trim() || saving) return;
+    if(withCalendarEvent&&editingNote&&pendingNoteCalendarNoteId!==editingNote.id){
+      setNotesError("Calendar events can only be added when saving a new note. Save this note normally first.");
+      return;
+    }
+    if(withCalendarEvent&&(!eventStart||!eventEnd||new Date(eventEnd)<=new Date(eventStart))){
+      setNotesError("Choose a valid event start and end time.");
+      return;
+    }
+    if(withCalendarEvent){const eventStartIso=zonedDateTimeToIso(eventStart,eventTimezone);if(!eventStartIso||Date.parse(eventStartIso)-Date.now()<24*60*60*1000){setNotesError("Choose an event starting at least 1 day from now so its reminder can be delivered 1 day before.");return;}}
     setSaving(true);
     setNotesError("");
     try {
@@ -973,13 +987,42 @@ export default function App() {
       const result = await response.json() as { note?: Note; error?: string; latestNote?:Note|null };
       if(response.status===404||response.status===410){setRemoteNoteDeleted(true);throw new Error("This note was deleted or access was removed. Your unsaved title, content and category remain in the recovery draft.");}
       if (!response.ok || !result.note) throw new Error("Unable to save this note.");
+      const savedNote=result.note;
+      if(withCalendarEvent){setPendingNoteCalendarNoteId(savedNote.id);setEditingNote(savedNote);}
       setNotes(current => editingNote
-        ? current.map(note => note.id === result.note!.id ? result.note! : note)
-        : [result.note!, ...current]);
-      try{localStorage.removeItem(noteDraftStorageKey(user!.id,editingNote?.workspaceId??activeWorkspaceId,editingNote?.id??null));}catch{/* ignore storage errors */}
+        ? current.map(note => note.id === savedNote.id ? savedNote : note)
+        : [savedNote, ...current]);
+
+      if(withCalendarEvent){
+        let eventId=pendingNoteCalendarEventId;
+        if(!eventId){
+          const eventResponse=await fetch("/api/events",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+            workspaceId:savedNote.workspaceId,title:savedNote.title,description:savedNote.content.slice(0,5000),
+            startsAt:zonedDateTimeToIso(eventStart,eventTimezone),endsAt:zonedDateTimeToIso(eventEnd,eventTimezone),
+            timezone:eventTimezone,linkedNoteId:savedNote.id
+          })});
+          const eventResult=await eventResponse.json() as {event?:CalendarEvent};
+          if(!eventResponse.ok||!eventResult.event)throw new Error("Note saved, but the calendar event could not be created. Your note is safe. Try Save with Calendar Event again.");
+          if(eventResult.event.workspaceId!==savedNote.workspaceId)throw new Error("Note saved, but the calendar event workspace did not match. Your note is safe. Please try again.");
+          eventId=eventResult.event.id;
+          setPendingNoteCalendarEventId(eventId);
+          setEvents(current=>[...current.filter(item=>item.id!==eventId),eventResult.event!].sort((a,b)=>a.startsAt.localeCompare(b.startsAt)));
+        }
+        const reminderAt=defaultReminderDateTime(eventStart,eventTimezone);
+        if(!reminderAt)throw new Error("Note and calendar event saved, but the automatic reminder time could not be calculated.");
+        const reminderResponse=await fetch("/api/reminders",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+          workspaceId:savedNote.workspaceId,eventId,title:savedNote.title,
+          dueAt:zonedDateTimeToIso(reminderAt,eventTimezone),timezone:eventTimezone
+        })});
+        if(!reminderResponse.ok)throw new Error("Note and calendar event saved, but the 1-day reminder could not be created. Try Save with Calendar Event again.");
+        setPendingNoteCalendarEventId(null);
+        setPendingNoteCalendarNoteId(null);
+        setCalendarRefresh(value=>value+1);
+      }
+      try{localStorage.removeItem(noteDraftStorageKey(user!.id,savedNote.workspaceId,savedNote.id));}catch{/* ignore storage errors */}
       setComposerOpen(false);
       setEditingNote(null);
-      pushToast(editingNote ? "Note updated" : "Note saved");
+      pushToast(withCalendarEvent?"Note and calendar event saved. Reminder set 1 day before.":editingNote ? "Note updated" : "Note saved");
     } catch (error) {
       setNotesError(error instanceof Error ? error.message : "Unable to save this note.");
     } finally {
@@ -2100,7 +2143,7 @@ export default function App() {
             <div className="composer-counter">{draftContent.trim()?draftContent.trim().split(/\s+/).length:0} words · {draftContent.length.toLocaleString()} / 50,000</div>
             <label className="field-label">Category<select className="invite-input" value={selectedCategoryId} onChange={event=>setSelectedCategoryId(event.target.value)}><option value="">Uncategorised</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
           </div>
-          <footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")+" Ctrl/⌘+Enter to save."}</span><button className="primary-button" onClick={saveNote} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{!isOnline?"Saved as local draft":saving ? "Saving…" : editingNote ? "Save changes" : "Save note"}</button></footer>
+          {(!editingNote||pendingNoteCalendarNoteId===editingNote.id)&&<div className="note-calendar-fields"><div className="calendar-reminder-help">Optional calendar event. The note title and content will be used as the event title and details. A reminder is automatically scheduled 1 day before.</div><div className="event-datetime-grid"><label className="field-label">Event starts<input className="invite-input" type="datetime-local" value={eventStart} onChange={event=>{setEventStart(event.target.value);setEventReminderAt(defaultReminderDateTime(event.target.value,eventTimezone));}}/></label><label className="field-label">Event ends<input className="invite-input" type="datetime-local" value={eventEnd} onChange={event=>setEventEnd(event.target.value)}/></label></div><label className="field-label">Timezone<input className="invite-input" value={eventTimezone} onChange={event=>setEventTimezone(event.target.value)} placeholder="Asia/Kuala_Lumpur"/></label></div>}<footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")}</span><div className="note-save-actions"><button className="secondary-button" onClick={()=>void saveNote(false)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{saving?"Saving…":editingNote?"Save changes":"Save note"}</button>{(!editingNote||pendingNoteCalendarNoteId===editingNote.id)&&<button className="primary-button" onClick={()=>void saveNote(true)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline || !eventStart || !eventEnd}>{saving?"Saving…":"Save with Calendar Event"}</button>}</div></footer>
         </section>
       </div>}
       {viewingNote && <div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setViewingNote(null);}}>
