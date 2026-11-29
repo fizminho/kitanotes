@@ -1330,3 +1330,188 @@ button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,te
 .conflict-warning{font-size:12px;line-height:1.5;color:var(--muted,#777)}
 @media(max-width:600px){.conflict-composer{width:calc(100% - 20px);max-height:calc(var(--app-visual-height,100dvh) - 12px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));padding:16px}.conflict-comparison{grid-template-columns:1fr}.conflict-preview p{max-height:110px}.conflict-composer footer{display:grid;grid-template-columns:1fr;gap:8px}.conflict-composer footer button{width:100%;min-height:44px;justify-content:center}}
 [data-theme=dark] .conflict-preview{background:#202137}
+
+
+/* Mobile-first controls and forms: final overrides for consistent thumb reach. */
+.note-calendar-fields{
+  display:grid;
+  gap:8px;
+  margin-top:14px;
+  padding-top:14px;
+  border-top:1px solid var(--line,#e9eaf0);
+}
+.note-calendar-fields .field-label{margin:8px 0 12px}
+.note-save-actions{
+  display:flex;
+  align-items:stretch;
+  justify-content:flex-end;
+  flex-wrap:wrap;
+  gap:8px;
+  min-width:0;
+}
+.note-save-actions button{min-height:44px}
+[data-theme=dark] .note-calendar-fields{border-top-color:#34364a}
+
+@media(max-width:760px){
+  /* Keep all composer controls reachable without horizontal scrolling. */
+  .modal-backdrop .composer{
+    width:100%;
+    max-width:620px;
+    min-width:0;
+    max-height:calc(var(--app-visual-height,100dvh) - 16px - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px));
+    padding:14px 14px 8px;
+    overflow-x:hidden;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+  }
+  .modal-backdrop .composer :is(input:not([type="checkbox"]):not([type="radio"]):not([type="color"]),select,textarea){
+    box-sizing:border-box;
+    width:100%;
+    max-width:100%;
+    min-width:0;
+    min-height:46px;
+    font-size:16px !important;
+  }
+  .modal-backdrop .composer textarea{min-height:112px;line-height:1.55}
+  .modal-backdrop .composer .field-label{min-width:0;gap:7px;margin:10px 0 13px}
+  .modal-backdrop .composer footer{
+    position:sticky !important;
+    inset:auto !important;
+    top:auto !important;
+    bottom:0 !important;
+    left:auto !important;
+    z-index:8 !important;
+    display:grid !important;
+    grid-template-columns:minmax(0,1fr);
+    align-items:stretch;
+    justify-content:stretch;
+    gap:8px;
+    width:100% !important;
+    max-width:none !important;
+    margin:12px 0 0 !important;
+    padding:11px 0 max(5px,env(safe-area-inset-bottom,0px)) !important;
+    border:0 !important;
+    border-top:1px solid var(--line,#e9eaf0) !important;
+    border-radius:0 !important;
+    background:var(--surface,#fff) !important;
+    box-shadow:none !important;
+    transform:none !important;
+    backdrop-filter:none !important;
+    -webkit-backdrop-filter:none !important;
+  }
+  .modal-backdrop .composer footer>span{
+    display:block;
+    min-width:0;
+    font-size:10px;
+    line-height:1.4;
+    overflow-wrap:anywhere;
+  }
+  .modal-backdrop .composer footer>button,
+  .modal-backdrop .composer footer>.primary-button{
+    width:100%;
+    min-width:0;
+    min-height:46px;
+    flex:initial;
+    justify-content:center;
+    white-space:normal;
+    line-height:1.25;
+  }
+  .modal-backdrop .note-composer{
+    display:flex;
+    flex-direction:column;
+    min-height:0;
+    overflow:hidden !important;
+  }
+  .modal-backdrop .note-composer-body{
+    flex:1 1 auto;
+    min-height:0;
+    overflow-x:hidden;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+    overscroll-behavior:contain;
+    padding:0 1px 12px;
+  }
+  .modal-backdrop .note-calendar-fields{gap:6px;margin-top:12px;padding-top:12px}
+  .modal-backdrop .note-calendar-fields .event-datetime-grid{grid-template-columns:minmax(0,1fr);gap:0}
+  .modal-backdrop .note-save-actions{
+    display:grid;
+    grid-template-columns:minmax(0,1fr);
+    width:100%;
+    gap:8px;
+  }
+  .modal-backdrop .note-save-actions button{
+    width:100%;
+    min-width:0;
+    min-height:48px;
+    white-space:normal;
+    line-height:1.25;
+  }
+  .modal-backdrop .note-composer>footer>div{width:100%;min-width:0}
+  .modal-backdrop .note-composer>footer>span{font-size:10px;line-height:1.4}
+  .modal-backdrop .composer>header .icon-button{min-width:44px;min-height:44px}
+  .modal-backdrop .note-viewer footer{display:flex !important;flex-wrap:wrap}
+  .modal-backdrop .note-viewer footer>div{width:100%}
+  .modal-backdrop .note-viewer-actions{display:grid;grid-template-columns:minmax(0,1fr);width:100%}
+  .modal-backdrop .note-viewer-actions button{width:100%;min-height:46px}
+
+  /* Auth and recovery forms must resize with the iOS keyboard and avoid input zoom. */
+  .auth-dialog-backdrop{
+    inset:var(--app-visual-offset-top,0px) 0 auto;
+    height:var(--app-visual-height,100dvh);
+    max-height:100dvh;
+    display:flex;
+    align-items:center;
+    justify-content:center;
+    padding:12px;
+    overflow-x:hidden;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+  }
+  .auth-dialog{
+    width:100%;
+    max-width:440px;
+    max-height:calc(var(--app-visual-height,100dvh) - 24px);
+    min-width:0;
+    padding:18px;
+    overflow-x:hidden;
+    overflow-y:auto;
+    -webkit-overflow-scrolling:touch;
+  }
+  .auth-dialog input{min-height:48px;font-size:16px}
+  .auth-dialog-primary,.auth-dialog-secondary{min-height:48px;font-size:14px}
+  .auth-dialog>header .mini-icon{min-width:44px;min-height:44px}
+
+  /* Make frequently used actions reliably tappable. */
+  .top-actions .icon-button{width:40px;min-width:40px;height:44px;min-height:44px}
+  .account-control{min-height:44px}
+  .note-card-actions{gap:7px}
+  .note-card-actions button{min-height:44px;padding:8px 6px}
+  .calendar-navigation>.secondary-button,
+  .calendar-navigation>.calendar-arrow,
+  .calendar-tools>.secondary-button{min-height:44px}
+  .calendar-navigation>.calendar-arrow{width:44px;height:44px}
+  .calendar-mode button{min-height:44px}
+  .calendar-workspace-filters .chip{min-height:44px}
+  .calendar-detail-actions .mini-icon{min-width:44px;min-height:44px}
+  .manage-tabs .manage-tab{min-height:44px}
+  .invite-member-actions{gap:8px}
+  .invite-member-actions :is(button,select){min-height:44px}
+  .notification-actions .text-action{min-height:40px;padding:8px}
+  .activity-filters{grid-template-columns:minmax(0,1fr)}
+  .activity-filters .invite-input{min-height:46px;font-size:16px}
+  .image-source-actions{display:grid;grid-template-columns:minmax(0,1fr)}
+  .image-source-actions .secondary-button{width:100%;min-height:46px}
+  .selected-image-row{align-items:flex-start;flex-wrap:wrap}
+  .selected-image-row .text-action{min-height:40px}
+  .workspace-ai-row .secondary-button{min-height:46px}
+  .workspace-ai-consent{font-size:12px;line-height:1.5}
+  .category-list>div{min-height:44px}
+}
+@media(max-width:380px){
+  .modal-backdrop{padding-left:8px;padding-right:8px}
+  .modal-backdrop .composer{padding-left:12px;padding-right:12px}
+  .auth-dialog{padding:15px}
+  .note-card-actions button{font-size:10px}
+  .calendar-tools{grid-template-columns:minmax(0,1fr) 1fr}
+  .calendar-tools .holiday-state-select{grid-column:1/-1}
+}
