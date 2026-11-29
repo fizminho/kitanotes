@@ -895,11 +895,16 @@ export default function App() {
     const lines = viewingNote.content.split("\n");
     let converted = 0;
     const checklistContent = lines.map(line => {
-      if (/^\s*-\s+\[[ xX]\]\s+/.test(line)) return line;
-      const match = line.match(/^(\s*)-\s+(.*)$/);
-      if (!match || !match[2].trim()) return line;
+      if (!line.trim() || /^\s*-\s+\[[ xX]\]\s+/.test(line)) return line;
+
+      // Accept existing dash bullets with or without a space (e.g. "-Ayam"),
+      // and convert ordinary text lines into checklist items as well.
+      const bullet = line.match(/^(\s*)-\s*(.*)$/);
+      const text = (bullet ? bullet[2] : line).trim();
+      if (!text) return line;
+
       converted++;
-      return match[1] + "- [ ] " + match[2];
+      return (bullet ? bullet[1] : "") + "- [ ] " + text;
     }).join("\n");
     if (!converted) return;
     setChecklistSavingLine(-1);
@@ -2110,7 +2115,7 @@ export default function App() {
             return <div className="note-content-line" key={index}>{line||" "}</div>;
           }) : "No additional details."}</div>
           <small className="record-audit">Created by {viewingNote.createdByName||"Workspace member"} · {new Date(viewingNote.createdAt).toLocaleString()}<br/>Last updated by {viewingNote.updatedByName||viewingNote.createdByName||"Workspace member"} · {new Date(viewingNote.updatedAt).toLocaleString()}</small>
-          <footer><span>Full note</span><div className="note-viewer-actions">{canWrite&&!showArchived&&viewingNote.content.split("\n").some(line=>/^\s*-\s+(?!\[[ xX]\]\s).+/.test(line))&&<button className="secondary-button" disabled={checklistSavingLine!==null} onClick={()=>void enableNoteChecklist()}>{checklistSavingLine===-1?"Enabling…":"Enable checklist"}</button>}{canWrite&&!showArchived&&<button className="primary-button" onClick={()=>{const note=viewingNote;setViewingNote(null);startEditNote(note);}}>Edit note</button>}</div></footer>
+          <footer><span>Full note</span><div className="note-viewer-actions">{canWrite&&!showArchived&&viewingNote.content.split("\n").some(line=>line.trim()&&!/^\s*-\s+\[[ xX]\]\s+/.test(line))&&<button className="secondary-button" disabled={checklistSavingLine!==null} onClick={()=>void enableNoteChecklist()}>{checklistSavingLine===-1?"Converting…":"Convert to checklist"}</button>}{canWrite&&!showArchived&&<button className="primary-button" onClick={()=>{const note=viewingNote;setViewingNote(null);startEditNote(note);}}>Edit note</button>}</div></footer>
         </section>
       </div>}
       <div className="toast-stack" role="status" aria-live="polite">{toasts.map(toast=><div key={toast.id} className={"toast "+toast.tone}>{toast.text}</div>)}</div>
