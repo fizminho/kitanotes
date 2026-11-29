@@ -310,6 +310,7 @@ export default function App() {
   const [eventsError, setEventsError] = useState("");
   const [eventComposerOpen, setEventComposerOpen] = useState(false);
   const [pendingNoteCalendarEventId,setPendingNoteCalendarEventId]=useState<string|null>(null);
+  const [pendingNoteCalendarNoteId,setPendingNoteCalendarNoteId]=useState<string|null>(null);
   const [eventTitle, setEventTitle] = useState("");
   const [eventDescription, setEventDescription] = useState("");
   const [eventStart, setEventStart] = useState(() => localDateTime(new Date(Date.now()+25*3600000)));
@@ -880,6 +881,7 @@ export default function App() {
 
   function startNewNote() {
     setPendingNoteCalendarEventId(null);
+    setPendingNoteCalendarNoteId(null);
     setEditingNote(null);
     setDraftTitle("");setDraftContent("");setSelectedCategoryId("");
     if(user&&activeWorkspaceId){try{const raw=localStorage.getItem(noteDraftStorageKey(user.id,activeWorkspaceId,null));if(raw){const draft=JSON.parse(raw) as {title?:string;content?:string;categoryId?:string|null;updatedAt?:number};if(Date.now()-(draft.updatedAt??0)<7*24*60*60*1000){setDraftTitle(draft.title??"");setDraftContent(draft.content??"");setSelectedCategoryId(draft.categoryId??"");pushToast("Recovered your unsaved note draft.");}}}catch{/* ignore invalid or unavailable local draft */}}
@@ -961,7 +963,7 @@ export default function App() {
   async function copyCurrentNoteDraft(){const category=categories.find(item=>item.id===selectedCategoryId)?.name??"Uncategorised";try{await navigator.clipboard.writeText("Title: "+draftTitle+"\nCategory: "+category+"\n\n"+draftContent);pushToast("Your full note draft was copied.");}catch{pushToast("Clipboard unavailable. Keep this recovery draft open and copy the fields manually.","error");}}
   async function saveNote(withCalendarEvent=false) {
     if (!draftTitle.trim() || saving) return;
-    if(withCalendarEvent&&editingNote&&pendingNoteCalendarEventId===null){
+    if(withCalendarEvent&&editingNote&&pendingNoteCalendarNoteId!==editingNote.id){
       setNotesError("Calendar events can only be added when saving a new note. Save this note normally first.");
       return;
     }
@@ -984,6 +986,7 @@ export default function App() {
       if(response.status===404||response.status===410){setRemoteNoteDeleted(true);throw new Error("This note was deleted or access was removed. Your unsaved title, content and category remain in the recovery draft.");}
       if (!response.ok || !result.note) throw new Error("Unable to save this note.");
       const savedNote=result.note;
+      if(withCalendarEvent){setPendingNoteCalendarNoteId(savedNote.id);setEditingNote(savedNote);}
       setNotes(current => editingNote
         ? current.map(note => note.id === savedNote.id ? savedNote : note)
         : [savedNote, ...current]);
@@ -1011,6 +1014,7 @@ export default function App() {
         })});
         if(!reminderResponse.ok)throw new Error("Note and calendar event saved, but the 1-day reminder could not be created. Try Save with Calendar Event again.");
         setPendingNoteCalendarEventId(null);
+        setPendingNoteCalendarNoteId(null);
         setCalendarRefresh(value=>value+1);
       }
       try{localStorage.removeItem(noteDraftStorageKey(user!.id,savedNote.workspaceId,savedNote.id));}catch{/* ignore storage errors */}
