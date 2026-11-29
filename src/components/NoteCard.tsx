@@ -5,7 +5,7 @@ export type NoteCardNote = {
   id:string; workspaceId:string; title:string; content:string; categoryId:string|null;
   categoryName:string|null; createdBy:string; createdByName:string|null;
   updatedBy:string|null; updatedByName:string|null;
-  version:number; createdAt:string; updatedAt:string; archivedAt:string|null; deletedAt?:string|null;
+  createdAt:string; updatedAt:string; archivedAt:string|null; deletedAt?:string|null;
 };
 
 type Props = {
