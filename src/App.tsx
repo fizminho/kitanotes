@@ -190,10 +190,9 @@ type ExistingNoteProposal = {noteId:string;categoryName:string;reason:string;sel
 type WorkspaceAiDraft = {name:string;categories:Array<{name:string;description:string}>};
 type Note = {
   id: string; workspaceId: string; title: string; content: string; categoryId: string | null;
-  categoryName: string | null; createdBy: string; createdByName:string|null; updatedBy:string|null; updatedByName:string|null; version: number; createdAt: string; updatedAt: string; archivedAt: string | null; deletedAt?:string|null;
+  categoryName: string | null; createdBy: string; createdByName:string|null; updatedBy:string|null; updatedByName:string|null; createdAt: string; updatedAt: string; archivedAt: string | null; deletedAt?:string|null;
 };
 function noteDraftStorageKey(userId:string,workspaceId:string,noteId:string|null){return "kitanotes-note-draft:"+userId+":"+workspaceId+":"+(noteId??"new");}
-type NoteConflict = {latest:Note;mine:{title:string;content:string;categoryId:string|null};source:"editor"|"checklist"};
 
 export default function App() {
   // Track the iPhone's visual viewport so bottom-sheet modals resize when the keyboard opens.
@@ -218,7 +217,6 @@ export default function App() {
   const [globalSearchResults,setGlobalSearchResults]=useState<Note[]>([]);
   const [globalSearchLoading,setGlobalSearchLoading]=useState(false);
   const [globalSearchError,setGlobalSearchError]=useState("");
-  const [noteConflict,setNoteConflict]=useState<NoteConflict|null>(null);
   const [remoteNoteUpdate,setRemoteNoteUpdate]=useState<Note|null>(null);
   const [remoteNoteDeleted,setRemoteNoteDeleted]=useState(false);
   const skipNoteDraftPersistRef=useRef<string|null>(null);
@@ -560,23 +558,23 @@ export default function App() {
         const result=await response.json() as {notes:Note[];removedNoteIds?:string[];nextCursor?:string};
         if(signal.aborted)return;
         if(!cursor)setNotes(result.notes);
-        else setNotes(current=>{const removed=new Set(result.removedNoteIds??[]),byId=new Map(current.filter(note=>!removed.has(note.id)).map(note=>[note.id,note]));for(const note of result.notes){const existing=byId.get(note.id);if(!existing||note.version>existing.version)byId.set(note.id,note);}return [...byId.values()].sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt));});
+        else setNotes(current=>{const removed=new Set(result.removedNoteIds??[]),byId=new Map(current.filter(note=>!removed.has(note.id)).map(note=>[note.id,note]));for(const note of result.notes){const existing=byId.get(note.id);if(!existing||note.updatedAt>existing.updatedAt)byId.set(note.id,note);}return [...byId.values()].sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt));});
         cursor=result.nextCursor??new Date().toISOString();setNotesError("");
       }catch(error){if(!signal.aborted)setNotesError(error instanceof Error?error.message:"Notes sync paused.");throw error;}
     });
   },[view,user,activeWorkspaceId,composerOpen,editingNote?.id,showArchived,showTrash]);
 
   useEffect(()=>{
-    if(!composerOpen||!editingNote||noteConflict)return;
+    if(!composerOpen||!editingNote)return;
     return subscribePoll("note-editor:"+editingNote.id,5000,async signal=>{
       const response=await fetch("/api/notes/"+encodeURIComponent(editingNote.id),{credentials:"same-origin",cache:"no-store",signal});
       if(response.status===404){setRemoteNoteDeleted(true);return;}
       if(!response.ok)throw new Error("Unable to check for note updates.");
       const result=await response.json() as {note?:Note};
       if(signal.aborted||!result.note)return;
-      if(result.note.version>editingNote.version)setRemoteNoteUpdate(current=>!current||result.note!.version>current.version?result.note!:current);
+      if(result.note.updatedAt>editingNote.updatedAt)setRemoteNoteUpdate(current=>!current||result.note!.updatedAt>current.updatedAt?result.note!:current);
     });
-  },[composerOpen,editingNote?.id,editingNote?.version,noteConflict]);
+  },[composerOpen,editingNote?.id,editingNote?.updatedAt]);
 
   // One keyed poller per open note. The scheduler pauses it while hidden/offline.
   useEffect(()=>{
@@ -588,8 +586,8 @@ export default function App() {
       if(!response.ok)throw new Error("Unable to refresh this note.");
       const result=await response.json() as {note?:Note};
       if(signal.aborted||!result.note||result.note.id!==viewingNote.id)return;
-      setViewingNote(current=>!current||current.id!==result.note!.id||current.version>=result.note!.version?current:result.note!);
-      setNotes(current=>current.map(note=>note.id===result.note!.id&&note.version<result.note!.version?result.note!:note));
+      setViewingNote(current=>!current||current.id!==result.note!.id||current.updatedAt>=result.note!.updatedAt?current:result.note!);
+      setNotes(current=>current.map(note=>note.id===result.note!.id&&note.updatedAt<result.note!.updatedAt?result.note!:note));
     });
   },[viewingNote?.id,checklistSavingLine,pushToast]);
 
@@ -909,10 +907,10 @@ export default function App() {
       const response = await fetch("/api/notes/" + encodeURIComponent(viewingNote.id), {
         method: "PATCH", credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: viewingNote.version, content: checklistContent })
+        body: JSON.stringify({ content: checklistContent })
       });
       const result = await response.json() as { note?: Note; error?: string };
-      if (!response.ok || !result.note) throw new Error(result.error === "VERSION_CONFLICT" ? "Nota ini telah berubah di tempat lain. Refresh dan cuba lagi." : "Tak dapat aktifkan checklist.");
+      if (!response.ok || !result.note) throw new Error("Tak dapat aktifkan checklist.");
       setViewingNote(result.note);
       setNotes(current => current.map(note => note.id === result.note!.id ? result.note! : note));
       pushToast("Checklist diaktifkan");
@@ -936,20 +934,14 @@ export default function App() {
       const response = await fetch("/api/notes/" + encodeURIComponent(viewingNote.id), {
         method: "PATCH", credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: viewingNote.version, content: lines.join("\n") })
+        body: JSON.stringify({ content: lines.join("\n") })
       });
-      const result = await response.json() as { note?: Note; error?: string; latestNote?: Note | null };
-      if (response.status === 409 && result.latestNote) {
-        setNoteConflict({ latest: result.latestNote, mine: { title: viewingNote.title, content: lines.join("\n"), categoryId: viewingNote.categoryId }, source: "checklist" });
-        return;
-      }
+      const result = await response.json() as { note?: Note; error?: string };
       if (response.status === 404 || response.status === 410) {
         setDraftTitle(viewingNote.title);setDraftContent(lines.join("\n"));setSelectedCategoryId(viewingNote.categoryId??"");setEditingNote(viewingNote);setRemoteNoteDeleted(true);setComposerOpen(true);setViewingNote(null);
         throw new Error("This note was deleted before the checklist change could be saved. Your checklist change was moved to a recovery draft.");
       }
-      if (!response.ok || !result.note) {
-        throw new Error(result.error === "VERSION_CONFLICT" ? "The latest version could not be loaded. Your checklist change was not saved." : "Tak dapat kemas kini checklist.");
-      }
+      if (!response.ok || !result.note) throw new Error("Tak dapat kemas kini checklist.");
       setViewingNote(result.note);
       setNotes(current => current.map(note => note.id === result.note!.id ? result.note! : note));
     } catch (error) {
@@ -960,84 +952,6 @@ export default function App() {
   }
 
   async function copyCurrentNoteDraft(){const category=categories.find(item=>item.id===selectedCategoryId)?.name??"Uncategorised";try{await navigator.clipboard.writeText("Title: "+draftTitle+"\nCategory: "+category+"\n\n"+draftContent);pushToast("Your full note draft was copied.");}catch{pushToast("Clipboard unavailable. Keep this recovery draft open and copy the fields manually.","error");}}
-  function clearNoteDraft(note:Note){if(!user)return;try{localStorage.removeItem(noteDraftStorageKey(user.id,note.workspaceId,note.id));}catch{/* ignore storage errors */}}
-  function useLatestNoteConflict(){
-    if(!noteConflict)return;
-    const conflict=noteConflict;
-    setNotes(current=>current.map(item=>item.id===conflict.latest.id?conflict.latest:item));
-    setViewingNote(current=>current?.id===conflict.latest.id?conflict.latest:current);
-    if(conflict.source==="editor"){
-      setDraftTitle(conflict.latest.title);setDraftContent(conflict.latest.content);setSelectedCategoryId(conflict.latest.categoryId??"");
-      setEditingNote(conflict.latest);setRemoteNoteUpdate(null);setRemoteNoteDeleted(false);
-      if(user)skipNoteDraftPersistRef.current=noteDraftStorageKey(user.id,conflict.latest.workspaceId,conflict.latest.id);
-    }
-    setNoteConflict(null);
-  }
-  async function keepMineAfterConflict(){
-    if(!noteConflict||saving)return;
-    const conflict=noteConflict;
-    let latest=conflict.latest;
-    setSaving(true);
-    setNotesError("");
-    try{
-      // Retry against the newest server version when another edit wins the race.
-      // The user's draft remains unchanged; only the version token is refreshed.
-      for(let attempt=0;attempt<3;attempt++){
-        const response=await fetch("/api/notes/"+encodeURIComponent(latest.id),{
-          method:"PATCH",
-          credentials:"same-origin",
-          headers:{"content-type":"application/json"},
-          body:JSON.stringify({...conflict.mine,version:latest.version})
-        });
-        const result=await response.json().catch(()=>({error:"INVALID_SERVER_RESPONSE"})) as {note?:Note;latestNote?:Note|null;error?:string};
-        if(response.status===409&&result.latestNote){
-          latest=result.latestNote;
-          setNoteConflict({...conflict,latest});
-          continue;
-        }
-        if(response.status===404||response.status===410){
-          setRemoteNoteDeleted(true);
-          throw new Error("This note was deleted or access was removed. Your unsaved changes are still available to copy.");
-        }
-        if(!response.ok||!result.note){
-          throw new Error(result.error==="FORBIDDEN"
-            ?"You no longer have permission to edit this note. Your changes are preserved."
-            :result.error==="INVALID_CATEGORY"
-              ?"The selected category is no longer available. Choose a current category before saving."
-              :"Unable to save your version of this note (HTTP "+response.status+"). Your changes are preserved.");
-        }
-        setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
-        setViewingNote(current=>current?.id===result.note!.id?result.note!:current);
-        clearNoteDraft(result.note);
-        setNoteConflict(null);
-        setNotesError("");
-        setRemoteNoteUpdate(null);
-        setRemoteNoteDeleted(false);
-        if(conflict.source==="editor"){
-          setEditingNote(null);
-          setComposerOpen(false);
-          pushToast("Your version replaced the newer saved version.");
-        }else{
-          pushToast("Your checklist change was saved.");
-        }
-        return;
-      }
-      setNotesError("This note is being edited by someone else right now. Your changes are still preserved. Wait a moment, then press Keep my changes again.");
-    }catch(error){
-      setNotesError(error instanceof Error?error.message:"Unable to resolve this conflict. Your changes are preserved.");
-    }finally{
-      setSaving(false);
-    }
-  }
-  async function copyMineAndUseLatest(){
-    if(!noteConflict)return;
-    const conflict=noteConflict;
-    const category=categories.find(item=>item.id===conflict.mine.categoryId)?.name??"Uncategorised";
-    const text="Title: "+conflict.mine.title+"\nCategory: "+category+"\n\n"+conflict.mine.content;
-    try{await navigator.clipboard.writeText(text);pushToast("Your title, category and content were copied.");}
-    catch{pushToast("Clipboard unavailable. Your draft remains open; copy it before choosing Use latest.","error");return;}
-    useLatestNoteConflict();
-  }
   async function saveNote() {
     if (!draftTitle.trim() || saving) return;
     setSaving(true);
@@ -1048,13 +962,12 @@ export default function App() {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(editingNote
-          ? { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null, version: editingNote.version }
+          ? { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null }
           : { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null, workspaceId: activeWorkspaceId })
       });
       const result = await response.json() as { note?: Note; error?: string; latestNote?:Note|null };
-      if(response.status===409&&result.latestNote){setNoteConflict({latest:result.latestNote,mine:{title:draftTitle,content:draftContent,categoryId:selectedCategoryId||null},source:"editor"});return;}
       if(response.status===404||response.status===410){setRemoteNoteDeleted(true);throw new Error("This note was deleted or access was removed. Your unsaved title, content and category remain in the recovery draft.");}
-      if (!response.ok || !result.note) throw new Error(result.error === "VERSION_CONFLICT" ? "The latest version could not be loaded. Your draft is preserved; reload the note before trying again." : "Unable to save this note.");
+      if (!response.ok || !result.note) throw new Error("Unable to save this note.");
       setNotes(current => editingNote
         ? current.map(note => note.id === result.note!.id ? result.note! : note)
         : [result.note!, ...current]);
@@ -1073,10 +986,9 @@ export default function App() {
     try {
       const response = await fetch("/api/notes/" + encodeURIComponent(note.id), {
         method: "PATCH", credentials: "same-origin", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: note.version, archived })
+        body: JSON.stringify({ archived })
       });
       const result=await response.json() as {note?:Note;latestNote?:Note;error?:string};
-      if(response.status===409&&result.latestNote){setNotes(current=>current.map(item=>item.id===note.id?result.latestNote!:item));throw new Error("Someone saved a newer version. The latest note has been refreshed; try the action again.");}
       if (!response.ok || !result.note) throw new Error(archived ? "Unable to archive this note." : "Unable to restore this note.");
       setNotes(current => current.filter(item => item.id !== note.id));
       pushToast(archived ? "Note archived" : "Note restored");
@@ -1092,10 +1004,9 @@ export default function App() {
     if (!window.confirm("Move \"" + note.title + "\" to Trash? You can restore it for 30 days before permanent deletion.")) return;
     try {
       const response = await fetch("/api/notes/" + encodeURIComponent(note.id), {
-        method: "DELETE", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: note.version })
+        method: "DELETE", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({})
       });
       const result=await response.json() as {latestNote?:Note;error?:string};
-      if(response.status===409&&result.latestNote){setNotes(current=>current.map(item=>item.id===note.id?result.latestNote!:item));throw new Error("Someone saved a newer version. The latest note has been refreshed; review it before deleting.");}
       if (!response.ok) throw new Error(result.error==="NOTE_DELETED"?"This note was already deleted by another member.":"Unable to delete this note.");
       setNotes(current => current.filter(item => item.id !== note.id));
       pushToast("Note moved to Trash. Restore it within 30 days.");
@@ -1188,7 +1099,7 @@ export default function App() {
         }
         const note=notes.find(item=>item.id===proposal.noteId);
         if(!note)throw new Error("A selected note is no longer loaded. Refresh notes and retry.");
-        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId,version:note.version})});
+        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId})});
         const result=await updated.json() as {note?:Note};
         if(!updated.ok||!result.note)throw new Error("Could not update “"+note.title+"”. It may have changed elsewhere. Refresh and retry.");
         setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
@@ -2172,20 +2083,19 @@ export default function App() {
         </section>
       </div>}
 
-      {noteConflict&&<div className="modal-backdrop conflict-backdrop" role="presentation"><section className="composer conflict-composer" role="dialog" aria-modal="true" aria-labelledby="note-conflict-title"><header><div><span className="eyebrow">EDIT CONFLICT · VERSION {noteConflict.latest.version}</span><h2 id="note-conflict-title">Someone saved a newer version</h2></div></header><p>Another workspace member saved this note at {new Date(noteConflict.latest.updatedAt).toLocaleString()}. Your changes are preserved. Review both versions before choosing.</p><div className="conflict-comparison"><article className="conflict-preview"><strong>Your unsaved version</strong><small>{noteConflict.mine.title} · {categories.find(item=>item.id===noteConflict.mine.categoryId)?.name??"Uncategorised"}</small><p>{noteConflict.mine.content||"No content"}</p></article><article className="conflict-preview latest"><strong>Latest saved version</strong><small>{noteConflict.latest.title} · {noteConflict.latest.categoryName??"Uncategorised"}</small><p>{noteConflict.latest.content||"No content"}</p></article></div><p className="conflict-warning">“Keep my changes” replaces the latest saved title, content and category with your version. This cannot be undone from this screen.</p>{notesError&&<p className="conflict-error" role="alert">{notesError}</p>}<footer><button type="button" className="secondary-button" onClick={copyMineAndUseLatest} disabled={saving}>Copy my full draft</button><button type="button" className="secondary-button" onClick={useLatestNoteConflict} disabled={saving}>Use latest</button><button type="button" className="primary-button" onClick={keepMineAfterConflict} disabled={saving}>{saving?"Saving…":"Keep my changes"}</button></footer></section></div>}
       {composerOpen && <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setComposerOpen(false); }}>
         <section className="composer note-composer" role="dialog" aria-modal="true" aria-labelledby="composer-title">
           <header><div><span className="eyebrow">{editingNote?"EDIT NOTE":(workspaces.find(item=>item.id===activeWorkspaceId)?.visibility==="shared"?"SHARED WORKSPACE NOTE":"PRIVATE WORKSPACE NOTE")}</span><h2 id="composer-title">{editingNote ? "Edit note" : "New note"}</h2></div><button className="icon-button" onClick={() => setComposerOpen(false)} aria-label="Close"><X size={19} /></button></header>
           <div className="note-composer-body">
             {!remoteNoteDeleted&&!canWrite&&editingNote&&<div className="remote-note-banner deleted" role="status">Your workspace role changed. You can still copy your draft, but you can no longer save edits here.</div>}
             {remoteNoteDeleted&&<div className="remote-note-banner deleted" role="alert"><span>This note was deleted or you lost access. Your unsaved text remains in a local recovery draft.</span><div><button type="button" className="text-action" onClick={()=>void copyCurrentNoteDraft()}>Copy full draft</button><button type="button" className="text-action" onClick={()=>{setComposerOpen(false);setEditingNote(null);setRemoteNoteDeleted(false);}}>Back to notes</button></div></div>}
-            {remoteNoteUpdate&&!remoteNoteDeleted&&<div className="remote-note-banner" role="status"><span>Updated by {remoteNoteUpdate.updatedByName??"another member"} at {new Date(remoteNoteUpdate.updatedAt).toLocaleString()}.</span><button type="button" className="text-action" onClick={()=>{setNoteConflict({latest:remoteNoteUpdate,mine:{title:draftTitle,content:draftContent,categoryId:selectedCategoryId||null},source:"editor"});setRemoteNoteUpdate(null);}}>Review update</button></div>}
+            {remoteNoteUpdate&&!remoteNoteDeleted&&<div className="remote-note-banner" role="status"><span>Another member saved an update at {new Date(remoteNoteUpdate.updatedAt).toLocaleString()}. Your current draft is preserved. Saving will replace the saved note.</span></div>}
             <label className="field-label note-title-field">Title<input className="composer-title" value={draftTitle} onChange={event => setDraftTitle(event.target.value)} placeholder="Give your note a title" maxLength={200} /></label>
             <label className="field-label note-content-field">Content<textarea value={draftContent} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==="Enter"){event.preventDefault();void saveNote();}}} onChange={event => setDraftContent(event.target.value)} placeholder="Start writing… anything worth remembering." maxLength={50000} rows={9} /></label>
             <div className="composer-counter">{draftContent.trim()?draftContent.trim().split(/\s+/).length:0} words · {draftContent.length.toLocaleString()} / 50,000</div>
             <label className="field-label">Category<select className="invite-input" value={selectedCategoryId} onChange={event=>setSelectedCategoryId(event.target.value)}><option value="">Uncategorised</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
           </div>
-          <footer><span>{editingNote ? "Changes use version checking to avoid overwriting newer edits." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")+" Ctrl/⌘+Enter to save."}</span><button className="primary-button" onClick={saveNote} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{!isOnline?"Saved as local draft":saving ? "Saving…" : editingNote ? "Save changes" : "Save note"}</button></footer>
+          <footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")+" Ctrl/⌘+Enter to save."}</span><button className="primary-button" onClick={saveNote} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{!isOnline?"Saved as local draft":saving ? "Saving…" : editingNote ? "Save changes" : "Save note"}</button></footer>
         </section>
       </div>}
       {viewingNote && <div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setViewingNote(null);}}>

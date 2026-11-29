@@ -110,17 +110,18 @@ test("note creation rejects cross-workspace access and category assignment", asy
   } finally { db.close(); }
 });
 
-test("note updates use optimistic versioning and archive filter", async () => {
+test("note updates do not require version tokens and preserve archive filter", async () => {
   const { db, env, tokens } = seed();
   try {
-    const stale = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "Stale", version: 99 }), env);
-    assert.equal(stale.status, 409);
-    const archived = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { version: 1, archived: true }), env);
-    assert.equal(archived.status, 200);
-    const auditNote=(await archived.json()).note;
+    const updated = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "Updated without version" }), env);
+    assert.equal(updated.status, 200);
+    const auditNote=(await updated.json()).note;
+    assert.equal(auditNote.title,"Updated without version");
     assert.equal(auditNote.createdBy,"u1");
     assert.equal(auditNote.updatedBy,"u1");
     assert.ok(auditNote.createdAt&&auditNote.updatedAt);
+    const archived = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { archived: true }), env);
+    assert.equal(archived.status, 200);
     assert.equal(db.sqlite.prepare("SELECT event_type FROM activity_events WHERE target_type='note' AND target_id='n1' ORDER BY created_at DESC LIMIT 1").get().event_type,"note.updated");
     const active = await handleNotesRequest(request("/api/notes", tokens.u1), env);
     assert.deepEqual((await active.json()).notes, []);
@@ -200,31 +201,17 @@ test("viewer cannot delete a shared note and removed members immediately lose ac
 });
 
 
-test("stale note deletion is rejected and returns the latest note", async () => {
+test("note deletion does not require a version token", async () => {
   const { db, env, tokens } = seed();
   try {
-    const newer = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "New title", version: 1 }), env);
+    const newer = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "New title" }), env);
     assert.equal(newer.status, 200);
-    const staleDelete = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "DELETE", { version: 1 }), env);
-    assert.equal(staleDelete.status, 409);
-    const body = await staleDelete.json();
-    assert.equal(body.error, "VERSION_CONFLICT");
-    assert.equal(body.latestNote.title, "New title");
-    assert.equal(body.latestNote.version, 2);
-    assert.equal(db.sqlite.prepare("SELECT deleted_at FROM notes WHERE id='n1'").get().deleted_at, null);
-  } finally { db.close(); }
-});
-
-test("note update conflict includes the latest full note snapshot", async () => {
-  const { db, env, tokens } = seed();
-  try {
-    await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "Latest title", content: "Latest content", version: 1 }), env);
-    const conflict = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { title: "Stale title", content: "Stale content", version: 1 }), env);
-    assert.equal(conflict.status, 409);
-    const body = await conflict.json();
-    assert.equal(body.error, "VERSION_CONFLICT");
-    assert.equal(body.latestNote.title, "Latest title");
-    assert.equal(body.latestNote.content, "Latest content");
-    assert.equal(body.latestNote.version, 2);
+    const deleted = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "DELETE", {}), env);
+    assert.equal(deleted.status, 200);
+    const body = await deleted.json();
+    assert.equal(body.ok, true);
+    assert.ok(db.sqlite.prepare("SELECT deleted_at FROM notes WHERE id='n1'").get().deleted_at);
+    const detail = await handleNotesRequest(request("/api/notes/n1", tokens.u1), env);
+    assert.equal(detail.status, 404);
   } finally { db.close(); }
 });

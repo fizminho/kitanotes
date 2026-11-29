@@ -97,7 +97,7 @@ function noteDto(row: NoteRow) {
     id: row.id, workspaceId: row.workspace_id, title: row.title, content: row.content,
     categoryId: row.category_id, categoryName: row.category_name ?? null,
     createdBy: row.created_by_user_id, createdByName:row.created_by_name??null,
-    updatedBy:row.updated_by_user_id??null, updatedByName:row.updated_by_name??null, version: row.version,
+    updatedBy:row.updated_by_user_id??null, updatedByName:row.updated_by_name??null,
     createdAt: row.created_at, updatedAt: row.updated_at, archivedAt: row.archived_at, deletedAt:row.deleted_at??null
   };
 }
@@ -170,7 +170,7 @@ async function handleNotes(request: Request, env: AuthEnv & {VAPID_PUBLIC_KEY?:s
     if(role!=="owner"&&role!=="editor")return json({error:"FORBIDDEN"},403);
     if(row.deleted_at<=new Date(Date.now()-30*86400000).toISOString())return json({error:"TRASH_RETENTION_EXPIRED"},410);
     const now=new Date().toISOString();
-    const result=await db.prepare("UPDATE notes SET deleted_at=NULL,updated_at=?,updated_by_user_id=?,version=version+1 WHERE id=? AND workspace_id=? AND deleted_at=?").bind(now,userId,noteId,row.workspace_id,row.deleted_at).run();
+    const result=await db.prepare("UPDATE notes SET deleted_at=NULL,updated_at=?,updated_by_user_id=? WHERE id=? AND workspace_id=? AND deleted_at=?").bind(now,userId,noteId,row.workspace_id,row.deleted_at).run();
     if(changes(result)!==1)return json({error:"RESTORE_CONFLICT"},409);
     await db.prepare("INSERT INTO activity_events (id,workspace_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,?,?,'note.restored','note',?,'{}',?)").bind(crypto.randomUUID(),row.workspace_id,userId,noteId,now).run();
     const restored=await db.prepare("SELECT n.*,c.name AS category_name,cu.display_name AS created_by_name,uu.display_name AS updated_by_name FROM notes n LEFT JOIN categories c ON c.id=n.category_id LEFT JOIN users cu ON cu.id=n.created_by_user_id LEFT JOIN users uu ON uu.id=n.updated_by_user_id WHERE n.id=?").bind(noteId).first<NoteRow>();
@@ -199,15 +199,13 @@ async function handleNotes(request: Request, env: AuthEnv & {VAPID_PUBLIC_KEY?:s
     const title = body.title === undefined ? row.title : textValue(body.title, 200);
     const content = body.content === undefined ? row.content : (typeof body.content === "string" && body.content.length <= MAX_NOTE_CONTENT_CHARS ? body.content : null);
     const categoryId = body.categoryId === undefined ? row.category_id : nullableText(body.categoryId, 64);
-    const version = Number(body.version);
     const archivedAt = body.archived === undefined ? row.archived_at : (typeof body.archived === "boolean" ? (body.archived ? new Date().toISOString() : null) : undefined);
-    if (!title || content === null || categoryId === undefined || archivedAt === undefined || !Number.isInteger(version)) return json({ error: "INVALID_NOTE_UPDATE" }, 400);
-    if(version!==row.version)return json({error:"VERSION_CONFLICT",currentVersion:row.version,latestNote:noteDto(row)},409);
+    if (!title || content === null || categoryId === undefined || archivedAt === undefined) return json({ error: "INVALID_NOTE_UPDATE" }, 400);
     if (!(await categoryBelongsToWorkspace(db, categoryId, row.workspace_id))) return json({ error: "INVALID_CATEGORY" }, 400);
     const now = new Date().toISOString();
-    const result = await db.prepare("UPDATE notes SET title=?,content=?,category_id=?,archived_at=?,updated_by_user_id=?,version=version+1,updated_at=? WHERE id=? AND workspace_id=? AND version=? AND deleted_at IS NULL")
-      .bind(title, content, categoryId, archivedAt, userId, now, noteId, row.workspace_id, version).run();
-    if (changes(result) !== 1) { const latest=await db.prepare("SELECT n.*,c.name AS category_name,cu.display_name AS created_by_name,uu.display_name AS updated_by_name FROM notes n LEFT JOIN categories c ON c.id=n.category_id LEFT JOIN users cu ON cu.id=n.created_by_user_id LEFT JOIN users uu ON uu.id=n.updated_by_user_id WHERE n.id=? AND n.deleted_at IS NULL").bind(noteId).first<NoteRow>();return latest?json({error:"VERSION_CONFLICT",currentVersion:latest.version,latestNote:noteDto(latest)},409):json({error:"NOTE_DELETED"},410); }
+    const result = await db.prepare("UPDATE notes SET title=?,content=?,category_id=?,archived_at=?,updated_by_user_id=?,updated_at=? WHERE id=? AND workspace_id=? AND deleted_at IS NULL")
+      .bind(title, content, categoryId, archivedAt, userId, now, noteId, row.workspace_id).run();
+    if (changes(result) !== 1) return json({ error: "NOTE_DELETED" }, 410);
     await db.prepare("INSERT INTO activity_events (id,workspace_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,?,?,'note.updated','note',?,'{}',?)").bind(crypto.randomUUID(),row.workspace_id,userId,noteId,now).run();
     try{
     const recipients=await db.prepare("SELECT user_id FROM workspace_members WHERE workspace_id=? AND user_id<>?").bind(row.workspace_id,userId).all<{user_id:string}>();
@@ -225,12 +223,10 @@ async function handleNotes(request: Request, env: AuthEnv & {VAPID_PUBLIC_KEY?:s
     if (!isSameOrigin(request)) return json({ error: "CSRF_ORIGIN_REJECTED" }, 403);
     if (role !== "owner" && role !== "editor") return json({ error: "FORBIDDEN" }, 403);
     const body = await readJsonBody(request);
-    const version = Number(body?.version);
-    if (!body || !Number.isInteger(version)) return json({ error: "INVALID_NOTE_UPDATE" }, 400);
-    if (version !== row.version) return json({ error: "VERSION_CONFLICT", currentVersion: row.version, latestNote: noteDto(row) }, 409);
+    if (!body) return json({ error: "INVALID_NOTE_UPDATE" }, 400);
     const now = new Date().toISOString();
-    const result = await db.prepare("UPDATE notes SET deleted_at=?,updated_at=?,updated_by_user_id=?,version=version+1 WHERE id=? AND workspace_id=? AND version=? AND deleted_at IS NULL")
-      .bind(now, now, userId, noteId, row.workspace_id, version).run();
+    const result = await db.prepare("UPDATE notes SET deleted_at=?,updated_at=?,updated_by_user_id=? WHERE id=? AND workspace_id=? AND deleted_at IS NULL")
+      .bind(now, now, userId, noteId, row.workspace_id).run();
     if(changes(result)===1){
       await db.prepare("INSERT INTO activity_events (id,workspace_id,actor_user_id,event_type,target_type,target_id,metadata_json,created_at) VALUES (?,?,?,'note.deleted','note',?,'{}',?)").bind(crypto.randomUUID(),row.workspace_id,userId,noteId,now).run();
       try{
@@ -242,8 +238,7 @@ async function handleNotes(request: Request, env: AuthEnv & {VAPID_PUBLIC_KEY?:s
       }catch{/* Push is best-effort and must not block the mutation. */}
       return json({ok:true});
     }
-    const latest=await db.prepare("SELECT n.*,c.name AS category_name,cu.display_name AS created_by_name,uu.display_name AS updated_by_name FROM notes n LEFT JOIN categories c ON c.id=n.category_id LEFT JOIN users cu ON cu.id=n.created_by_user_id LEFT JOIN users uu ON uu.id=n.updated_by_user_id WHERE n.id=? AND n.deleted_at IS NULL").bind(noteId).first<NoteRow>();
-    return latest ? json({error:"VERSION_CONFLICT",currentVersion:latest.version,latestNote:noteDto(latest)},409) : json({error:"NOTE_DELETED"},410);
+    return json({error:"NOTE_DELETED"},410);
   }
   return json({ error: "METHOD_NOT_ALLOWED" }, 405);
 }
