@@ -952,7 +952,6 @@ export default function App() {
   }
 
   async function copyCurrentNoteDraft(){const category=categories.find(item=>item.id===selectedCategoryId)?.name??"Uncategorised";try{await navigator.clipboard.writeText("Title: "+draftTitle+"\nCategory: "+category+"\n\n"+draftContent);pushToast("Your full note draft was copied.");}catch{pushToast("Clipboard unavailable. Keep this recovery draft open and copy the fields manually.","error");}}
-  function clearNoteDraft(note:Note){if(!user)return;try{localStorage.removeItem(noteDraftStorageKey(user.id,note.workspaceId,note.id));}catch{/* ignore storage errors */}}
   async function saveNote() {
     if (!draftTitle.trim() || saving) return;
     setSaving(true);
@@ -1100,7 +1099,7 @@ export default function App() {
         }
         const note=notes.find(item=>item.id===proposal.noteId);
         if(!note)throw new Error("A selected note is no longer loaded. Refresh notes and retry.");
-        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId,version:note.version})});
+        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId})});
         const result=await updated.json() as {note?:Note};
         if(!updated.ok||!result.note)throw new Error("Could not update “"+note.title+"”. It may have changed elsewhere. Refresh and retry.");
         setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
