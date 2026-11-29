@@ -889,6 +889,7 @@ export default function App() {
   }
 
   const startEditNote = useCallback((note: Note) => {
+    setPendingNoteCalendarEventId(null);setPendingNoteCalendarNoteId(null);
     setEditingNote(note);setRemoteNoteUpdate(null);setRemoteNoteDeleted(false);setDraftTitle(note.title);setDraftContent(note.content);setSelectedCategoryId(note.categoryId??"");
     if(user){try{const raw=localStorage.getItem(noteDraftStorageKey(user.id,note.workspaceId,note.id));if(raw){const draft=JSON.parse(raw) as {title?:string;content?:string;categoryId?:string|null;updatedAt?:number};if(Date.now()-(draft.updatedAt??0)<7*24*60*60*1000){setDraftTitle(draft.title??note.title);setDraftContent(draft.content??note.content);setSelectedCategoryId(draft.categoryId??note.categoryId??"");pushToast("Recovered your unsaved changes.");}}}catch{/* ignore local draft errors */}}
     setComposerOpen(true);
@@ -971,6 +972,7 @@ export default function App() {
       setNotesError("Choose a valid event start and end time.");
       return;
     }
+    if(withCalendarEvent){const eventStartIso=zonedDateTimeToIso(eventStart,eventTimezone);if(!eventStartIso||Date.parse(eventStartIso)-Date.now()<24*60*60*1000){setNotesError("Choose an event starting at least 1 day from now so its reminder can be delivered 1 day before.");return;}}
     setSaving(true);
     setNotesError("");
     try {
@@ -995,7 +997,7 @@ export default function App() {
         let eventId=pendingNoteCalendarEventId;
         if(!eventId){
           const eventResponse=await fetch("/api/events",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-            workspaceId:savedNote.workspaceId,title:savedNote.title,description:savedNote.content,
+            workspaceId:savedNote.workspaceId,title:savedNote.title,description:savedNote.content.slice(0,5000),
             startsAt:zonedDateTimeToIso(eventStart,eventTimezone),endsAt:zonedDateTimeToIso(eventEnd,eventTimezone),
             timezone:eventTimezone,linkedNoteId:savedNote.id
           })});
@@ -2141,7 +2143,7 @@ export default function App() {
             <div className="composer-counter">{draftContent.trim()?draftContent.trim().split(/\s+/).length:0} words · {draftContent.length.toLocaleString()} / 50,000</div>
             <label className="field-label">Category<select className="invite-input" value={selectedCategoryId} onChange={event=>setSelectedCategoryId(event.target.value)}><option value="">Uncategorised</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
           </div>
-          {!editingNote&&<div className="note-calendar-fields"><div className="calendar-reminder-help">Optional calendar event. The note title and content will be used as the event title and details. A reminder is automatically scheduled 1 day before.</div><div className="event-datetime-grid"><label className="field-label">Event starts<input className="invite-input" type="datetime-local" value={eventStart} onChange={event=>{setEventStart(event.target.value);setEventReminderAt(defaultReminderDateTime(event.target.value,eventTimezone));}}/></label><label className="field-label">Event ends<input className="invite-input" type="datetime-local" value={eventEnd} onChange={event=>setEventEnd(event.target.value)}/></label></div><label className="field-label">Timezone<input className="invite-input" value={eventTimezone} onChange={event=>setEventTimezone(event.target.value)} placeholder="Asia/Kuala_Lumpur"/></label></div>}<footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")}</span><div className="note-save-actions"><button className="secondary-button" onClick={()=>void saveNote(false)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{saving?"Saving…":editingNote?"Save changes":"Save note"}</button>{!editingNote&&<button className="primary-button" onClick={()=>void saveNote(true)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline || !eventStart || !eventEnd}>{saving?"Saving…":"Save with Calendar Event"}</button>}</div></footer>
+          {(!editingNote||pendingNoteCalendarNoteId===editingNote.id)&&<div className="note-calendar-fields"><div className="calendar-reminder-help">Optional calendar event. The note title and content will be used as the event title and details. A reminder is automatically scheduled 1 day before.</div><div className="event-datetime-grid"><label className="field-label">Event starts<input className="invite-input" type="datetime-local" value={eventStart} onChange={event=>{setEventStart(event.target.value);setEventReminderAt(defaultReminderDateTime(event.target.value,eventTimezone));}}/></label><label className="field-label">Event ends<input className="invite-input" type="datetime-local" value={eventEnd} onChange={event=>setEventEnd(event.target.value)}/></label></div><label className="field-label">Timezone<input className="invite-input" value={eventTimezone} onChange={event=>setEventTimezone(event.target.value)} placeholder="Asia/Kuala_Lumpur"/></label></div>}<footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")}</span><div className="note-save-actions"><button className="secondary-button" onClick={()=>void saveNote(false)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{saving?"Saving…":editingNote?"Save changes":"Save note"}</button>{(!editingNote||pendingNoteCalendarNoteId===editingNote.id)&&<button className="primary-button" onClick={()=>void saveNote(true)} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline || !eventStart || !eventEnd}>{saving?"Saving…":"Save with Calendar Event"}</button>}</div></footer>
         </section>
       </div>}
       {viewingNote && <div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setViewingNote(null);}}>
