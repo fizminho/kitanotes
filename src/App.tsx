@@ -193,7 +193,6 @@ type Note = {
   categoryName: string | null; createdBy: string; createdByName:string|null; updatedBy:string|null; updatedByName:string|null; version: number; createdAt: string; updatedAt: string; archivedAt: string | null; deletedAt?:string|null;
 };
 function noteDraftStorageKey(userId:string,workspaceId:string,noteId:string|null){return "kitanotes-note-draft:"+userId+":"+workspaceId+":"+(noteId??"new");}
-type NoteConflict = {latest:Note;mine:{title:string;content:string;categoryId:string|null};source:"editor"|"checklist"};
 
 export default function App() {
   // Track the iPhone's visual viewport so bottom-sheet modals resize when the keyboard opens.
@@ -218,7 +217,6 @@ export default function App() {
   const [globalSearchResults,setGlobalSearchResults]=useState<Note[]>([]);
   const [globalSearchLoading,setGlobalSearchLoading]=useState(false);
   const [globalSearchError,setGlobalSearchError]=useState("");
-  const [noteConflict,setNoteConflict]=useState<NoteConflict|null>(null);
   const [remoteNoteUpdate,setRemoteNoteUpdate]=useState<Note|null>(null);
   const [remoteNoteDeleted,setRemoteNoteDeleted]=useState(false);
   const skipNoteDraftPersistRef=useRef<string|null>(null);
@@ -560,23 +558,23 @@ export default function App() {
         const result=await response.json() as {notes:Note[];removedNoteIds?:string[];nextCursor?:string};
         if(signal.aborted)return;
         if(!cursor)setNotes(result.notes);
-        else setNotes(current=>{const removed=new Set(result.removedNoteIds??[]),byId=new Map(current.filter(note=>!removed.has(note.id)).map(note=>[note.id,note]));for(const note of result.notes){const existing=byId.get(note.id);if(!existing||note.version>existing.version)byId.set(note.id,note);}return [...byId.values()].sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt));});
+        else setNotes(current=>{const removed=new Set(result.removedNoteIds??[]),byId=new Map(current.filter(note=>!removed.has(note.id)).map(note=>[note.id,note]));for(const note of result.notes){const existing=byId.get(note.id);if(!existing||note.updatedAt>existing.updatedAt)byId.set(note.id,note);}return [...byId.values()].sort((x,y)=>y.updatedAt.localeCompare(x.updatedAt));});
         cursor=result.nextCursor??new Date().toISOString();setNotesError("");
       }catch(error){if(!signal.aborted)setNotesError(error instanceof Error?error.message:"Notes sync paused.");throw error;}
     });
   },[view,user,activeWorkspaceId,composerOpen,editingNote?.id,showArchived,showTrash]);
 
   useEffect(()=>{
-    if(!composerOpen||!editingNote||noteConflict)return;
+    if(!composerOpen||!editingNote)return;
     return subscribePoll("note-editor:"+editingNote.id,5000,async signal=>{
       const response=await fetch("/api/notes/"+encodeURIComponent(editingNote.id),{credentials:"same-origin",cache:"no-store",signal});
       if(response.status===404){setRemoteNoteDeleted(true);return;}
       if(!response.ok)throw new Error("Unable to check for note updates.");
       const result=await response.json() as {note?:Note};
       if(signal.aborted||!result.note)return;
-      if(result.note.version>editingNote.version)setRemoteNoteUpdate(current=>!current||result.note!.version>current.version?result.note!:current);
+      if(result.note.updatedAt>editingNote.updatedAt)setRemoteNoteUpdate(current=>!current||result.note!.updatedAt>current.updatedAt?result.note!:current);
     });
-  },[composerOpen,editingNote?.id,editingNote?.version,noteConflict]);
+  },[composerOpen,editingNote?.id,editingNote?.updatedAt]);
 
   // One keyed poller per open note. The scheduler pauses it while hidden/offline.
   useEffect(()=>{
@@ -588,8 +586,8 @@ export default function App() {
       if(!response.ok)throw new Error("Unable to refresh this note.");
       const result=await response.json() as {note?:Note};
       if(signal.aborted||!result.note||result.note.id!==viewingNote.id)return;
-      setViewingNote(current=>!current||current.id!==result.note!.id||current.version>=result.note!.version?current:result.note!);
-      setNotes(current=>current.map(note=>note.id===result.note!.id&&note.version<result.note!.version?result.note!:note));
+      setViewingNote(current=>!current||current.id!==result.note!.id||current.updatedAt>=result.note!.updatedAt?current:result.note!);
+      setNotes(current=>current.map(note=>note.id===result.note!.id&&note.updatedAt<result.note!.updatedAt?result.note!:note));
     });
   },[viewingNote?.id,checklistSavingLine,pushToast]);
 
@@ -909,10 +907,10 @@ export default function App() {
       const response = await fetch("/api/notes/" + encodeURIComponent(viewingNote.id), {
         method: "PATCH", credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: viewingNote.version, content: checklistContent })
+        body: JSON.stringify({ content: checklistContent })
       });
       const result = await response.json() as { note?: Note; error?: string };
-      if (!response.ok || !result.note) throw new Error(result.error === "VERSION_CONFLICT" ? "Nota ini telah berubah di tempat lain. Refresh dan cuba lagi." : "Tak dapat aktifkan checklist.");
+      if (!response.ok || !result.note) throw new Error("Tak dapat aktifkan checklist.");
       setViewingNote(result.note);
       setNotes(current => current.map(note => note.id === result.note!.id ? result.note! : note));
       pushToast("Checklist diaktifkan");
@@ -936,20 +934,14 @@ export default function App() {
       const response = await fetch("/api/notes/" + encodeURIComponent(viewingNote.id), {
         method: "PATCH", credentials: "same-origin",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: viewingNote.version, content: lines.join("\n") })
+        body: JSON.stringify({ content: lines.join("\n") })
       });
-      const result = await response.json() as { note?: Note; error?: string; latestNote?: Note | null };
-      if (response.status === 409 && result.latestNote) {
-        setNoteConflict({ latest: result.latestNote, mine: { title: viewingNote.title, content: lines.join("\n"), categoryId: viewingNote.categoryId }, source: "checklist" });
-        return;
-      }
+      const result = await response.json() as { note?: Note; error?: string };
       if (response.status === 404 || response.status === 410) {
         setDraftTitle(viewingNote.title);setDraftContent(lines.join("\n"));setSelectedCategoryId(viewingNote.categoryId??"");setEditingNote(viewingNote);setRemoteNoteDeleted(true);setComposerOpen(true);setViewingNote(null);
         throw new Error("This note was deleted before the checklist change could be saved. Your checklist change was moved to a recovery draft.");
       }
-      if (!response.ok || !result.note) {
-        throw new Error(result.error === "VERSION_CONFLICT" ? "The latest version could not be loaded. Your checklist change was not saved." : "Tak dapat kemas kini checklist.");
-      }
+      if (!response.ok || !result.note) throw new Error("Tak dapat kemas kini checklist.");
       setViewingNote(result.note);
       setNotes(current => current.map(note => note.id === result.note!.id ? result.note! : note));
     } catch (error) {
@@ -961,83 +953,6 @@ export default function App() {
 
   async function copyCurrentNoteDraft(){const category=categories.find(item=>item.id===selectedCategoryId)?.name??"Uncategorised";try{await navigator.clipboard.writeText("Title: "+draftTitle+"\nCategory: "+category+"\n\n"+draftContent);pushToast("Your full note draft was copied.");}catch{pushToast("Clipboard unavailable. Keep this recovery draft open and copy the fields manually.","error");}}
   function clearNoteDraft(note:Note){if(!user)return;try{localStorage.removeItem(noteDraftStorageKey(user.id,note.workspaceId,note.id));}catch{/* ignore storage errors */}}
-  function useLatestNoteConflict(){
-    if(!noteConflict)return;
-    const conflict=noteConflict;
-    setNotes(current=>current.map(item=>item.id===conflict.latest.id?conflict.latest:item));
-    setViewingNote(current=>current?.id===conflict.latest.id?conflict.latest:current);
-    if(conflict.source==="editor"){
-      setDraftTitle(conflict.latest.title);setDraftContent(conflict.latest.content);setSelectedCategoryId(conflict.latest.categoryId??"");
-      setEditingNote(conflict.latest);setRemoteNoteUpdate(null);setRemoteNoteDeleted(false);
-      if(user)skipNoteDraftPersistRef.current=noteDraftStorageKey(user.id,conflict.latest.workspaceId,conflict.latest.id);
-    }
-    setNoteConflict(null);
-  }
-  async function keepMineAfterConflict(){
-    if(!noteConflict||saving)return;
-    const conflict=noteConflict;
-    let latest=conflict.latest;
-    setSaving(true);
-    setNotesError("");
-    try{
-      // Retry against the newest server version when another edit wins the race.
-      // The user's draft remains unchanged; only the version token is refreshed.
-      for(let attempt=0;attempt<3;attempt++){
-        const response=await fetch("/api/notes/"+encodeURIComponent(latest.id),{
-          method:"PATCH",
-          credentials:"same-origin",
-          headers:{"content-type":"application/json"},
-          body:JSON.stringify({...conflict.mine,version:latest.version})
-        });
-        const result=await response.json().catch(()=>({error:"INVALID_SERVER_RESPONSE"})) as {note?:Note;latestNote?:Note|null;error?:string};
-        if(response.status===409&&result.latestNote){
-          latest=result.latestNote;
-          setNoteConflict({...conflict,latest});
-          continue;
-        }
-        if(response.status===404||response.status===410){
-          setRemoteNoteDeleted(true);
-          throw new Error("This note was deleted or access was removed. Your unsaved changes are still available to copy.");
-        }
-        if(!response.ok||!result.note){
-          throw new Error(result.error==="FORBIDDEN"
-            ?"You no longer have permission to edit this note. Your changes are preserved."
-            :result.error==="INVALID_CATEGORY"
-              ?"The selected category is no longer available. Choose a current category before saving."
-              :"Unable to save your version of this note (HTTP "+response.status+"). Your changes are preserved.");
-        }
-        setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
-        setViewingNote(current=>current?.id===result.note!.id?result.note!:current);
-        clearNoteDraft(result.note);
-        setNoteConflict(null);
-        setNotesError("");
-        setRemoteNoteUpdate(null);
-        setRemoteNoteDeleted(false);
-        if(conflict.source==="editor"){
-          setEditingNote(null);
-          setComposerOpen(false);
-          pushToast("Your version replaced the newer saved version.");
-        }else{
-          pushToast("Your checklist change was saved.");
-        }
-        return;
-      }
-      setNotesError("This note is being edited by someone else right now. Your changes are still preserved. Wait a moment, then press Keep my changes again.");
-    }catch(error){
-      setNotesError(error instanceof Error?error.message:"Unable to resolve this conflict. Your changes are preserved.");
-    }finally{
-      setSaving(false);
-    }
-  }
-  async function copyMineAndUseLatest(){
-    if(!noteConflict)return;
-    const conflict=noteConflict;
-    const category=categories.find(item=>item.id===conflict.mine.categoryId)?.name??"Uncategorised";
-    const text="Title: "+conflict.mine.title+"\nCategory: "+category+"\n\n"+conflict.mine.content;
-    try{await navigator.clipboard.writeText(text);pushToast("Your title, category and content were copied.");}
-    catch{pushToast("Clipboard unavailable. Your draft remains open; copy it before choosing Use latest.","error");return;}
-    useLatestNoteConflict();
-  }
   async function saveNote() {
     if (!draftTitle.trim() || saving) return;
     setSaving(true);
@@ -1048,11 +963,10 @@ export default function App() {
         credentials: "same-origin",
         headers: { "content-type": "application/json" },
         body: JSON.stringify(editingNote
-          ? { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null, version: editingNote.version }
+          ? { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null }
           : { title: draftTitle, content: draftContent, categoryId: selectedCategoryId || null, workspaceId: activeWorkspaceId })
       });
       const result = await response.json() as { note?: Note; error?: string; latestNote?:Note|null };
-      if(response.status===409&&result.latestNote){setNoteConflict({latest:result.latestNote,mine:{title:draftTitle,content:draftContent,categoryId:selectedCategoryId||null},source:"editor"});return;}
       if(response.status===404||response.status===410){setRemoteNoteDeleted(true);throw new Error("This note was deleted or access was removed. Your unsaved title, content and category remain in the recovery draft.");}
       if (!response.ok || !result.note) throw new Error(result.error === "VERSION_CONFLICT" ? "The latest version could not be loaded. Your draft is preserved; reload the note before trying again." : "Unable to save this note.");
       setNotes(current => editingNote
@@ -1073,10 +987,9 @@ export default function App() {
     try {
       const response = await fetch("/api/notes/" + encodeURIComponent(note.id), {
         method: "PATCH", credentials: "same-origin", headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: note.version, archived })
+        body: JSON.stringify({ archived })
       });
       const result=await response.json() as {note?:Note;latestNote?:Note;error?:string};
-      if(response.status===409&&result.latestNote){setNotes(current=>current.map(item=>item.id===note.id?result.latestNote!:item));throw new Error("Someone saved a newer version. The latest note has been refreshed; try the action again.");}
       if (!response.ok || !result.note) throw new Error(archived ? "Unable to archive this note." : "Unable to restore this note.");
       setNotes(current => current.filter(item => item.id !== note.id));
       pushToast(archived ? "Note archived" : "Note restored");
@@ -1092,241 +1005,10 @@ export default function App() {
     if (!window.confirm("Move \"" + note.title + "\" to Trash? You can restore it for 30 days before permanent deletion.")) return;
     try {
       const response = await fetch("/api/notes/" + encodeURIComponent(note.id), {
-        method: "DELETE", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ version: note.version })
+        method: "DELETE", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({})
       });
       const result=await response.json() as {latestNote?:Note;error?:string};
-      if(response.status===409&&result.latestNote){setNotes(current=>current.map(item=>item.id===note.id?result.latestNote!:item));throw new Error("Someone saved a newer version. The latest note has been refreshed; review it before deleting.");}
-      if (!response.ok) throw new Error(result.error==="NOTE_DELETED"?"This note was already deleted by another member.":"Unable to delete this note.");
-      setNotes(current => current.filter(item => item.id !== note.id));
-      pushToast("Note moved to Trash. Restore it within 30 days.");
-    } catch (error) {
-      pushToast(error instanceof Error ? error.message : "Unable to delete this note.", "error");
-    }
-  }, [pushToast]);
-
-  async function createCategory() {
-    if(!activeWorkspaceId||!categoryName.trim()||categorySaving)return;
-    setCategorySaving(true);setCategoryError("");
-    try{
-      const response=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-        workspaceId:activeWorkspaceId,name:categoryName,color:"#766bd0",sortOrder:categories.length
-      })});
-      const result=await response.json() as {category?:Category;error?:string};
-      if(!response.ok||!result.category)throw new Error(result.error==="CATEGORY_ALREADY_EXISTS"?"A category with that name already exists.":"Unable to create category.");
-      setCategories(current=>[...current,result.category!].sort((a,b)=>a.sortOrder-b.sortOrder||a.name.localeCompare(b.name)));
-      setCategoryName("");
-    }catch(error){setCategoryError(error instanceof Error?error.message:"Unable to create category.");}
-    finally{setCategorySaving(false);}
-  }
-
-  async function prepareImageForOcr(file:File):Promise<File> {
-    if(!("createImageBitmap" in window))return file;
-    const bitmap=await createImageBitmap(file);
-    try{
-      const scale=Math.min(1,2200/Math.max(bitmap.width,bitmap.height));
-      const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
-      const context=canvas.getContext("2d");if(!context)return file;
-      context.drawImage(bitmap,0,0,canvas.width,canvas.height);
-      const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/jpeg",0.88));
-      if(!blob)return file;
-      return new File([blob],file.name.replace(/\.[^.]+$/,"")+".jpg",{type:"image/jpeg",lastModified:Date.now()});
-    }finally{bitmap.close();}
-  }
-
-
-  function openExistingOrganizer(){
-    setExistingOrganizerError("");setExistingOrganizerProposals([]);
-    setSelectedOrganizerNoteIds(notes.slice(0,30).map(note=>note.id));
-    setExistingOrganizerOpen(true);
-  }
-
-  async function suggestExistingNoteCategories(){
-    if(existingOrganizerBusy||!activeWorkspaceId||selectedOrganizerNoteIds.length===0||selectedOrganizerNoteIds.length>30)return;
-    setExistingOrganizerBusy(true);setExistingOrganizerError("");setExistingOrganizerProposals([]);
-    try{
-      const response=await fetch("/api/ai/organize-existing",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,noteIds:selectedOrganizerNoteIds})});
-      const result=await response.json() as {assignments?:Array<{noteId:string;categoryName:string;reason:string}>;error?:string;usage?:{dailyLimit:number;dailyUsed:number;dailyRemaining:number}};
-      if(!response.ok||!result.assignments){
-        const message=result.error==="AI_DAILY_FREE_LIMIT_REACHED"||result.error==="AI_FREE_QUOTA_EXHAUSTED"?"The AI daily limit has been reached. Try again after it resets."
-          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
-          :result.error==="NOTE_SELECTION_TOO_LARGE"?"Choose fewer or shorter notes for this run."
-          :result.error==="NOTES_NOT_FOUND_OR_UNAVAILABLE"?"Some selected notes are no longer available. Refresh and try again."
-          :result.error==="AI_INVALID_MODEL_RESPONSE"?"The AI returned an incomplete category plan. Please retry."
-          :"Unable to organise these notes right now.";
-        throw new Error(message);
-      }
-      setExistingOrganizerProposals(result.assignments.map(item=>({...item,selected:true})));
-      if(result.usage&&aiStatus)setAiStatus({...aiStatus,dailyUsed:result.usage.dailyUsed,dailyRemaining:result.usage.dailyRemaining});
-    }catch(error){setExistingOrganizerError(error instanceof Error?error.message:"Unable to organise existing notes.");}
-    finally{setExistingOrganizerBusy(false);}
-  }
-
-  async function applyExistingNoteCategories(){
-    if(existingOrganizerBusy||!activeWorkspaceId)return;
-    const pending=existingOrganizerProposals.filter(item=>item.selected&&!item.applied);
-    if(!pending.length)return;
-    setExistingOrganizerBusy(true);setExistingOrganizerError("");
-    try{
-      let available=categories.slice();
-      const categoryIds=new Map(available.map(category=>[category.name.toLowerCase(),category.id]));
-      for(const proposal of pending){
-        let categoryId=categoryIds.get(proposal.categoryName.toLowerCase());
-        if(!categoryId){
-          const created=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,name:proposal.categoryName,color:"#766bd0",sortOrder:available.length})});
-          const payload=await created.json() as {category?:Category};
-          if(created.status===409){
-            const refreshed=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
-            const list=await refreshed.json() as {categories:Category[]};
-            available=list.categories;
-            const match=available.find(item=>item.name.toLowerCase()===proposal.categoryName.toLowerCase());
-            if(!match)throw new Error("Could not find the category "+proposal.categoryName+".");
-            categoryId=match.id;
-          }else if(!created.ok||!payload.category)throw new Error("Could not create category "+proposal.categoryName+".");
-          else{available=[...available,payload.category];categoryId=payload.category.id;}
-          if(!categoryId)throw new Error("Could not resolve category "+proposal.categoryName+".");
-          categoryIds.set(proposal.categoryName.toLowerCase(),categoryId);
-        }
-        const note=notes.find(item=>item.id===proposal.noteId);
-        if(!note)throw new Error("A selected note is no longer loaded. Refresh notes and retry.");
-        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId,version:note.version})});
-        const result=await updated.json() as {note?:Note};
-        if(!updated.ok||!result.note)throw new Error("Could not update “"+note.title+"”. It may have changed elsewhere. Refresh and retry.");
-        setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
-        setExistingOrganizerProposals(current=>current.map(item=>item.noteId===proposal.noteId?{...item,applied:true}:item));
-      }
-      setCategories(available);
-      if(existingOrganizerProposals.filter(item=>item.selected).every(item=>item.applied||pending.some(p=>p.noteId===item.noteId))) {
-        setExistingOrganizerOpen(false);pushToast("Existing notes organised into categories");
-      }
-    }catch(error){setExistingOrganizerError(error instanceof Error?error.message:"Unable to apply category changes.");}
-    finally{setExistingOrganizerBusy(false);}
-  }
-
-  async function scanImageWithAi() {
-    if(!ocrFile||ocrWorking)return;
-    setOcrWorking(true);setAiError("");setAiInput("");
-    try{
-      const prepared=await prepareImageForOcr(ocrFile);
-      if(prepared.size>2*1024*1024)throw new Error("This image is still larger than 2 MB after preparation. Please choose a smaller image.");
-      const response=await fetch("/api/ai/ocr",{method:"POST",credentials:"same-origin",headers:{"content-type":prepared.type},body:prepared});
-      const result=await response.json() as {text?:string;error?:string};
-      if(!response.ok||typeof result.text!=="string"){
-        const message=result.error==="OCR_FREE_QUOTA_EXHAUSTED"||result.error==="OCR_DAILY_FREE_LIMIT_REACHED"?"The free OCR limit is reached. Try again after the quota resets."
-          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
-          :result.error==="UNSUPPORTED_IMAGE_TYPE"||result.error==="IMAGE_SIGNATURE_MISMATCH"?"Use a genuine JPEG, PNG or WebP image."
-          :"Image processing is temporarily unavailable. Your image has not been saved.";
-        throw new Error(message);
-      }
-      if(!result.text.trim())throw new Error("No clear, meaningful text was found in this image. Try a sharper photo with the text fully visible.");
-      setAiInput(result.text);
-    }catch(error){setAiError(error instanceof Error?error.message:"Unable to read this image.");}
-    finally{setOcrWorking(false);}
-  }
-
-  async function organizeWithAi(textOverride?:string) {
-    const sourceText=(textOverride??aiInput).trim();
-    if(!sourceText||aiWorking||!aiStatus?.configured)return;
-    setAiWorking(true);setAiError("");setAiDraft(null);setAiNoteSaved(false);setAiItemsCreated(false);setAiCreatedItems([]);
-    try{
-      const response=await fetch("/api/ai/organize",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-        text:sourceText,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||"Asia/Kuala_Lumpur",workspaceId:activeWorkspaceId
-      })});
-      const result=await response.json() as {draft?:AiDraft;usage?:{dailyLimit:number;dailyUsed:number;dailyRemaining:number};error?:string};
-      if(!response.ok||!result.draft){
-        const message=result.error==="AI_FREE_QUOTA_EXHAUSTED"||result.error==="AI_DAILY_FREE_LIMIT_REACHED"?"The free AI limit is reached. Try again after the quota resets."
-          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
-          :result.error==="AI_INVALID_MODEL_RESPONSE"?"The AI service returned an invalid draft. Please retry with clearer text."
-          :"AI is temporarily unavailable. Your original text has not been changed.";
-        throw new Error(message);
-      }
-      let availableCategories=categories;
-      const categoryResponse=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
-      if(categoryResponse.ok){const categoryResult=await categoryResponse.json() as {categories:Category[]};availableCategories=categoryResult.categories;setCategories(availableCategories);}
-      setAiDraft(result.draft);setAiDraftTitle(result.draft.note.title);setAiDraftContent(result.draft.note.content);
-      const recommendation=result.draft.categorySuggestion;
-      const existingCategory=recommendation?availableCategories.find(category=>category.name.toLowerCase()===recommendation.name.toLowerCase()):undefined;
-      setSelectedCategoryId(existingCategory?.id??(recommendation?.createNew?"__ai_new_category__":""));
-      if(result.usage&&aiStatus)setAiStatus({...aiStatus,dailyUsed:result.usage.dailyUsed,dailyRemaining:result.usage.dailyRemaining});
-    }catch(error){setAiError(error instanceof Error?error.message:"Unable to organise this text.");}
-    finally{setAiWorking(false);}
-  }
-
-  async function saveAiNote() {
-    if(!aiDraft||!activeWorkspaceId||aiSavingNote)return;
-    let savedNoteId=aiSavedNoteId;
-    setAiSavingNote(true);setAiError("");
-    try{
-      let categoryId=selectedCategoryId||null;
-      if(!aiNoteSaved&&categoryId==="__ai_new_category__"&&aiDraft.categorySuggestion){
-        const categoryResponse=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,name:aiDraft.categorySuggestion.name,color:"#766bd0",sortOrder:categories.length})});
-        const categoryResult=await categoryResponse.json() as {category?:Category};
-        if(categoryResponse.status===409){
-          const refresh=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
-          const list=await refresh.json() as {categories:Category[]};
-          const existing=list.categories.find(item=>item.name.toLowerCase()===aiDraft.categorySuggestion!.name.toLowerCase());
-          if(!existing)throw new Error("The suggested category already exists but could not be loaded.");
-          categoryId=existing.id;setCategories(list.categories);
-        }else if(!categoryResponse.ok||!categoryResult.category)throw new Error("Unable to create the suggested category.");
-        else{categoryId=categoryResult.category.id;setCategories(current=>[...current,categoryResult.category!]);}
-        setSelectedCategoryId(categoryId??"");
-      }
-      if(!aiNoteSaved){
-        const response=await fetch("/api/notes",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-          workspaceId:activeWorkspaceId,title:aiDraftTitle,content:aiDraftContent,categoryId
-        })});
-        const result=await response.json() as {note?:Note};
-        if(!response.ok||!result.note)throw new Error("Unable to save the note.");
-        savedNoteId=result.note!.id;setNotes(current=>[result.note!,...current]);setAiSavedNoteId(savedNoteId);setAiNoteSaved(true);
-      }
-      const hasCalendarItems=Boolean(aiDraft.events.length||aiDraft.reminders.length||aiDraft.tasks.some(task=>task.dueLocal));
-      if(hasCalendarItems&&!aiItemsCreated){
-        const itemsSaved=await createAiItems(savedNoteId);
-        if(!itemsSaved)return;
-      }
-      setAiModalOpen(false);setAiDraft(null);setAiInput("");setOcrFile(null);setAiInput("");
-      pushToast(hasCalendarItems?"Note and calendar items saved":"Note saved");
-    }catch(error){setAiError(error instanceof Error?error.message:"Unable to save this note.");}
-    finally{setAiSavingNote(false);}
-  }
-
-  async function createAiItems(linkedNoteId:string|null=aiSavedNoteId):Promise<boolean> {
-    if(!aiDraft||!activeWorkspaceId)return false;
-    if(aiItemsCreated)return true;
-    if(aiCreatingItems)return false;
-    setAiCreatingItems(true);setAiError("");
-    const completed=new Set(aiCreatedItems);
-    try{
-      for(let index=0;index<aiDraft.events.length;index++){
-        const event=aiDraft.events[index];
-        const eventKey="event:"+index;
-        let eventId:string|undefined;
-        if(!completed.has(eventKey)){
-          const response=await fetch("/api/events",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-            workspaceId:activeWorkspaceId,title:event.title,description:event.description,
-            startsAt:zonedDateTimeToIso(event.startLocal,event.timezone),endsAt:zonedDateTimeToIso(event.endLocal,event.timezone),timezone:event.timezone,
-            linkedNoteId
-          })});
-          const result=await response.json() as {event?:CalendarEvent};
-          if(!response.ok||!result.event)throw new Error("Unable to create event: "+event.title);
-          eventId=result.event.id;setAiCreatedEventIds(current=>({...current,[index]:result.event!.id}));completed.add(eventKey);setEvents(current=>[...current,result.event!].sort((a,b)=>a.startsAt.localeCompare(b.startsAt)));setAiCreatedItems([...completed]);
-        }else{
-          eventId=aiCreatedEventIds[index]??events.find(item=>item.title===event.title&&item.startsAt===zonedDateTimeToIso(event.startLocal,event.timezone))?.id;
-        }
-        if(event.reminderLocal&&!completed.has("event-reminder:"+index)&&eventId){
-          const reminderResponse=await fetch("/api/reminders",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-            workspaceId:activeWorkspaceId,eventId,title:event.title,dueAt:zonedDateTimeToIso(event.reminderLocal,event.timezone),timezone:event.timezone
-          })});
-          if(!reminderResponse.ok)throw new Error("Event created, but its reminder could not be saved.");
-          completed.add("event-reminder:"+index);setAiCreatedItems([...completed]);
-        }
-      }
-      const standalone=[...aiDraft.reminders.map(item=>({title:item.title,dueLocal:item.dueLocal,timezone:item.timezone,key:"reminder:"+item.title+":"+item.dueLocal})),...aiDraft.tasks.filter(item=>item.dueLocal).map(item=>({title:item.title,dueLocal:item.dueLocal!,timezone:aiDraft.timezone,key:"task:"+item.title+":"+item.dueLocal}))];
-      for(const reminder of standalone){
-        if(completed.has(reminder.key))continue;
-        const response=await fetch("/api/reminders",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
-          workspaceId:activeWorkspaceId,title:reminder.title,dueAt:zonedDateTimeToIso(reminder.dueLocal,reminder.timezone),timezone:reminder.timezone
-        })});
-        if(!response.ok)throw new Error("Unable to create reminder: "+reminder.title);
+      if(!response.ok)throw new Error("Unable to create reminder: "+reminder.title);
         completed.add(reminder.key);setAiCreatedItems([...completed]);
       }
       setAiItemsCreated(true);setCalendarRefresh(value=>value+1);return true;
@@ -2172,20 +1854,19 @@ export default function App() {
         </section>
       </div>}
 
-      {noteConflict&&<div className="modal-backdrop conflict-backdrop" role="presentation"><section className="composer conflict-composer" role="dialog" aria-modal="true" aria-labelledby="note-conflict-title"><header><div><span className="eyebrow">EDIT CONFLICT · VERSION {noteConflict.latest.version}</span><h2 id="note-conflict-title">Someone saved a newer version</h2></div></header><p>Another workspace member saved this note at {new Date(noteConflict.latest.updatedAt).toLocaleString()}. Your changes are preserved. Review both versions before choosing.</p><div className="conflict-comparison"><article className="conflict-preview"><strong>Your unsaved version</strong><small>{noteConflict.mine.title} · {categories.find(item=>item.id===noteConflict.mine.categoryId)?.name??"Uncategorised"}</small><p>{noteConflict.mine.content||"No content"}</p></article><article className="conflict-preview latest"><strong>Latest saved version</strong><small>{noteConflict.latest.title} · {noteConflict.latest.categoryName??"Uncategorised"}</small><p>{noteConflict.latest.content||"No content"}</p></article></div><p className="conflict-warning">“Keep my changes” replaces the latest saved title, content and category with your version. This cannot be undone from this screen.</p>{notesError&&<p className="conflict-error" role="alert">{notesError}</p>}<footer><button type="button" className="secondary-button" onClick={copyMineAndUseLatest} disabled={saving}>Copy my full draft</button><button type="button" className="secondary-button" onClick={useLatestNoteConflict} disabled={saving}>Use latest</button><button type="button" className="primary-button" onClick={keepMineAfterConflict} disabled={saving}>{saving?"Saving…":"Keep my changes"}</button></footer></section></div>}
       {composerOpen && <div className="modal-backdrop" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setComposerOpen(false); }}>
         <section className="composer note-composer" role="dialog" aria-modal="true" aria-labelledby="composer-title">
           <header><div><span className="eyebrow">{editingNote?"EDIT NOTE":(workspaces.find(item=>item.id===activeWorkspaceId)?.visibility==="shared"?"SHARED WORKSPACE NOTE":"PRIVATE WORKSPACE NOTE")}</span><h2 id="composer-title">{editingNote ? "Edit note" : "New note"}</h2></div><button className="icon-button" onClick={() => setComposerOpen(false)} aria-label="Close"><X size={19} /></button></header>
           <div className="note-composer-body">
             {!remoteNoteDeleted&&!canWrite&&editingNote&&<div className="remote-note-banner deleted" role="status">Your workspace role changed. You can still copy your draft, but you can no longer save edits here.</div>}
             {remoteNoteDeleted&&<div className="remote-note-banner deleted" role="alert"><span>This note was deleted or you lost access. Your unsaved text remains in a local recovery draft.</span><div><button type="button" className="text-action" onClick={()=>void copyCurrentNoteDraft()}>Copy full draft</button><button type="button" className="text-action" onClick={()=>{setComposerOpen(false);setEditingNote(null);setRemoteNoteDeleted(false);}}>Back to notes</button></div></div>}
-            {remoteNoteUpdate&&!remoteNoteDeleted&&<div className="remote-note-banner" role="status"><span>Updated by {remoteNoteUpdate.updatedByName??"another member"} at {new Date(remoteNoteUpdate.updatedAt).toLocaleString()}.</span><button type="button" className="text-action" onClick={()=>{setNoteConflict({latest:remoteNoteUpdate,mine:{title:draftTitle,content:draftContent,categoryId:selectedCategoryId||null},source:"editor"});setRemoteNoteUpdate(null);}}>Review update</button></div>}
+            {remoteNoteUpdate&&!remoteNoteDeleted&&<div className="remote-note-banner" role="status"><span>Another member saved an update at {new Date(remoteNoteUpdate.updatedAt).toLocaleString()}. Your current draft is preserved. Saving will replace the saved note.</span></div>}
             <label className="field-label note-title-field">Title<input className="composer-title" value={draftTitle} onChange={event => setDraftTitle(event.target.value)} placeholder="Give your note a title" maxLength={200} /></label>
             <label className="field-label note-content-field">Content<textarea value={draftContent} onKeyDown={event=>{if((event.ctrlKey||event.metaKey)&&event.key==="Enter"){event.preventDefault();void saveNote();}}} onChange={event => setDraftContent(event.target.value)} placeholder="Start writing… anything worth remembering." maxLength={50000} rows={9} /></label>
             <div className="composer-counter">{draftContent.trim()?draftContent.trim().split(/\s+/).length:0} words · {draftContent.length.toLocaleString()} / 50,000</div>
             <label className="field-label">Category<select className="invite-input" value={selectedCategoryId} onChange={event=>setSelectedCategoryId(event.target.value)}><option value="">Uncategorised</option>{categories.map(category=><option key={category.id} value={category.id}>{category.name}</option>)}</select></label>
           </div>
-          <footer><span>{editingNote ? "Changes use version checking to avoid overwriting newer edits." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")+" Ctrl/⌘+Enter to save."}</span><button className="primary-button" onClick={saveNote} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{!isOnline?"Saved as local draft":saving ? "Saving…" : editingNote ? "Save changes" : "Save note"}</button></footer>
+          <footer><span>{editingNote ? "Saving replaces the currently saved note. Other members receive the update automatically." : (activeWorkspace?.visibility==="shared"?"Saved to this shared workspace.":"Saved to your private workspace.")+" Ctrl/⌘+Enter to save."}</span><button className="primary-button" onClick={saveNote} disabled={!draftTitle.trim() || saving || remoteNoteDeleted || !canWrite || !isOnline}>{!isOnline?"Saved as local draft":saving ? "Saving…" : editingNote ? "Save changes" : "Save note"}</button></footer>
         </section>
       </div>}
       {viewingNote && <div className="modal-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setViewingNote(null);}}>
