@@ -1008,7 +1008,237 @@ export default function App() {
         method: "DELETE", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({})
       });
       const result=await response.json() as {latestNote?:Note;error?:string};
-      if(!response.ok)throw new Error("Unable to create reminder: "+reminder.title);
+      if (!response.ok) throw new Error(result.error==="NOTE_DELETED"?"This note was already deleted by another member.":"Unable to delete this note.");
+      setNotes(current => current.filter(item => item.id !== note.id));
+      pushToast("Note moved to Trash. Restore it within 30 days.");
+    } catch (error) {
+      pushToast(error instanceof Error ? error.message : "Unable to delete this note.", "error");
+    }
+  }, [pushToast]);
+
+  async function createCategory() {
+    if(!activeWorkspaceId||!categoryName.trim()||categorySaving)return;
+    setCategorySaving(true);setCategoryError("");
+    try{
+      const response=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+        workspaceId:activeWorkspaceId,name:categoryName,color:"#766bd0",sortOrder:categories.length
+      })});
+      const result=await response.json() as {category?:Category;error?:string};
+      if(!response.ok||!result.category)throw new Error(result.error==="CATEGORY_ALREADY_EXISTS"?"A category with that name already exists.":"Unable to create category.");
+      setCategories(current=>[...current,result.category!].sort((a,b)=>a.sortOrder-b.sortOrder||a.name.localeCompare(b.name)));
+      setCategoryName("");
+    }catch(error){setCategoryError(error instanceof Error?error.message:"Unable to create category.");}
+    finally{setCategorySaving(false);}
+  }
+
+  async function prepareImageForOcr(file:File):Promise<File> {
+    if(!("createImageBitmap" in window))return file;
+    const bitmap=await createImageBitmap(file);
+    try{
+      const scale=Math.min(1,2200/Math.max(bitmap.width,bitmap.height));
+      const canvas=document.createElement("canvas");canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+      const context=canvas.getContext("2d");if(!context)return file;
+      context.drawImage(bitmap,0,0,canvas.width,canvas.height);
+      const blob=await new Promise<Blob|null>(resolve=>canvas.toBlob(resolve,"image/jpeg",0.88));
+      if(!blob)return file;
+      return new File([blob],file.name.replace(/\.[^.]+$/,"")+".jpg",{type:"image/jpeg",lastModified:Date.now()});
+    }finally{bitmap.close();}
+  }
+
+
+  function openExistingOrganizer(){
+    setExistingOrganizerError("");setExistingOrganizerProposals([]);
+    setSelectedOrganizerNoteIds(notes.slice(0,30).map(note=>note.id));
+    setExistingOrganizerOpen(true);
+  }
+
+  async function suggestExistingNoteCategories(){
+    if(existingOrganizerBusy||!activeWorkspaceId||selectedOrganizerNoteIds.length===0||selectedOrganizerNoteIds.length>30)return;
+    setExistingOrganizerBusy(true);setExistingOrganizerError("");setExistingOrganizerProposals([]);
+    try{
+      const response=await fetch("/api/ai/organize-existing",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,noteIds:selectedOrganizerNoteIds})});
+      const result=await response.json() as {assignments?:Array<{noteId:string;categoryName:string;reason:string}>;error?:string;usage?:{dailyLimit:number;dailyUsed:number;dailyRemaining:number}};
+      if(!response.ok||!result.assignments){
+        const message=result.error==="AI_DAILY_FREE_LIMIT_REACHED"||result.error==="AI_FREE_QUOTA_EXHAUSTED"?"The AI daily limit has been reached. Try again after it resets."
+          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
+          :result.error==="NOTE_SELECTION_TOO_LARGE"?"Choose fewer or shorter notes for this run."
+          :result.error==="NOTES_NOT_FOUND_OR_UNAVAILABLE"?"Some selected notes are no longer available. Refresh and try again."
+          :result.error==="AI_INVALID_MODEL_RESPONSE"?"The AI returned an incomplete category plan. Please retry."
+          :"Unable to organise these notes right now.";
+        throw new Error(message);
+      }
+      setExistingOrganizerProposals(result.assignments.map(item=>({...item,selected:true})));
+      if(result.usage&&aiStatus)setAiStatus({...aiStatus,dailyUsed:result.usage.dailyUsed,dailyRemaining:result.usage.dailyRemaining});
+    }catch(error){setExistingOrganizerError(error instanceof Error?error.message:"Unable to organise existing notes.");}
+    finally{setExistingOrganizerBusy(false);}
+  }
+
+  async function applyExistingNoteCategories(){
+    if(existingOrganizerBusy||!activeWorkspaceId)return;
+    const pending=existingOrganizerProposals.filter(item=>item.selected&&!item.applied);
+    if(!pending.length)return;
+    setExistingOrganizerBusy(true);setExistingOrganizerError("");
+    try{
+      let available=categories.slice();
+      const categoryIds=new Map(available.map(category=>[category.name.toLowerCase(),category.id]));
+      for(const proposal of pending){
+        let categoryId=categoryIds.get(proposal.categoryName.toLowerCase());
+        if(!categoryId){
+          const created=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,name:proposal.categoryName,color:"#766bd0",sortOrder:available.length})});
+          const payload=await created.json() as {category?:Category};
+          if(created.status===409){
+            const refreshed=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
+            const list=await refreshed.json() as {categories:Category[]};
+            available=list.categories;
+            const match=available.find(item=>item.name.toLowerCase()===proposal.categoryName.toLowerCase());
+            if(!match)throw new Error("Could not find the category "+proposal.categoryName+".");
+            categoryId=match.id;
+          }else if(!created.ok||!payload.category)throw new Error("Could not create category "+proposal.categoryName+".");
+          else{available=[...available,payload.category];categoryId=payload.category.id;}
+          if(!categoryId)throw new Error("Could not resolve category "+proposal.categoryName+".");
+          categoryIds.set(proposal.categoryName.toLowerCase(),categoryId);
+        }
+        const note=notes.find(item=>item.id===proposal.noteId);
+        if(!note)throw new Error("A selected note is no longer loaded. Refresh notes and retry.");
+        const updated=await fetch("/api/notes/"+encodeURIComponent(note.id),{method:"PATCH",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({title:note.title,content:note.content,categoryId,version:note.version})});
+        const result=await updated.json() as {note?:Note};
+        if(!updated.ok||!result.note)throw new Error("Could not update “"+note.title+"”. It may have changed elsewhere. Refresh and retry.");
+        setNotes(current=>current.map(item=>item.id===result.note!.id?result.note!:item));
+        setExistingOrganizerProposals(current=>current.map(item=>item.noteId===proposal.noteId?{...item,applied:true}:item));
+      }
+      setCategories(available);
+      if(existingOrganizerProposals.filter(item=>item.selected).every(item=>item.applied||pending.some(p=>p.noteId===item.noteId))) {
+        setExistingOrganizerOpen(false);pushToast("Existing notes organised into categories");
+      }
+    }catch(error){setExistingOrganizerError(error instanceof Error?error.message:"Unable to apply category changes.");}
+    finally{setExistingOrganizerBusy(false);}
+  }
+
+  async function scanImageWithAi() {
+    if(!ocrFile||ocrWorking)return;
+    setOcrWorking(true);setAiError("");setAiInput("");
+    try{
+      const prepared=await prepareImageForOcr(ocrFile);
+      if(prepared.size>2*1024*1024)throw new Error("This image is still larger than 2 MB after preparation. Please choose a smaller image.");
+      const response=await fetch("/api/ai/ocr",{method:"POST",credentials:"same-origin",headers:{"content-type":prepared.type},body:prepared});
+      const result=await response.json() as {text?:string;error?:string};
+      if(!response.ok||typeof result.text!=="string"){
+        const message=result.error==="OCR_FREE_QUOTA_EXHAUSTED"||result.error==="OCR_DAILY_FREE_LIMIT_REACHED"?"The free OCR limit is reached. Try again after the quota resets."
+          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
+          :result.error==="UNSUPPORTED_IMAGE_TYPE"||result.error==="IMAGE_SIGNATURE_MISMATCH"?"Use a genuine JPEG, PNG or WebP image."
+          :"Image processing is temporarily unavailable. Your image has not been saved.";
+        throw new Error(message);
+      }
+      if(!result.text.trim())throw new Error("No clear, meaningful text was found in this image. Try a sharper photo with the text fully visible.");
+      setAiInput(result.text);
+    }catch(error){setAiError(error instanceof Error?error.message:"Unable to read this image.");}
+    finally{setOcrWorking(false);}
+  }
+
+  async function organizeWithAi(textOverride?:string) {
+    const sourceText=(textOverride??aiInput).trim();
+    if(!sourceText||aiWorking||!aiStatus?.configured)return;
+    setAiWorking(true);setAiError("");setAiDraft(null);setAiNoteSaved(false);setAiItemsCreated(false);setAiCreatedItems([]);
+    try{
+      const response=await fetch("/api/ai/organize",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+        text:sourceText,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone||"Asia/Kuala_Lumpur",workspaceId:activeWorkspaceId
+      })});
+      const result=await response.json() as {draft?:AiDraft;usage?:{dailyLimit:number;dailyUsed:number;dailyRemaining:number};error?:string};
+      if(!response.ok||!result.draft){
+        const message=result.error==="AI_FREE_QUOTA_EXHAUSTED"||result.error==="AI_DAILY_FREE_LIMIT_REACHED"?"The free AI limit is reached. Try again after the quota resets."
+          :result.error==="AI_NOT_CONFIGURED"?"AI is not configured yet."
+          :result.error==="AI_INVALID_MODEL_RESPONSE"?"The AI service returned an invalid draft. Please retry with clearer text."
+          :"AI is temporarily unavailable. Your original text has not been changed.";
+        throw new Error(message);
+      }
+      let availableCategories=categories;
+      const categoryResponse=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
+      if(categoryResponse.ok){const categoryResult=await categoryResponse.json() as {categories:Category[]};availableCategories=categoryResult.categories;setCategories(availableCategories);}
+      setAiDraft(result.draft);setAiDraftTitle(result.draft.note.title);setAiDraftContent(result.draft.note.content);
+      const recommendation=result.draft.categorySuggestion;
+      const existingCategory=recommendation?availableCategories.find(category=>category.name.toLowerCase()===recommendation.name.toLowerCase()):undefined;
+      setSelectedCategoryId(existingCategory?.id??(recommendation?.createNew?"__ai_new_category__":""));
+      if(result.usage&&aiStatus)setAiStatus({...aiStatus,dailyUsed:result.usage.dailyUsed,dailyRemaining:result.usage.dailyRemaining});
+    }catch(error){setAiError(error instanceof Error?error.message:"Unable to organise this text.");}
+    finally{setAiWorking(false);}
+  }
+
+  async function saveAiNote() {
+    if(!aiDraft||!activeWorkspaceId||aiSavingNote)return;
+    let savedNoteId=aiSavedNoteId;
+    setAiSavingNote(true);setAiError("");
+    try{
+      let categoryId=selectedCategoryId||null;
+      if(!aiNoteSaved&&categoryId==="__ai_new_category__"&&aiDraft.categorySuggestion){
+        const categoryResponse=await fetch("/api/categories",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({workspaceId:activeWorkspaceId,name:aiDraft.categorySuggestion.name,color:"#766bd0",sortOrder:categories.length})});
+        const categoryResult=await categoryResponse.json() as {category?:Category};
+        if(categoryResponse.status===409){
+          const refresh=await fetch("/api/categories?workspaceId="+encodeURIComponent(activeWorkspaceId),{credentials:"same-origin"});
+          const list=await refresh.json() as {categories:Category[]};
+          const existing=list.categories.find(item=>item.name.toLowerCase()===aiDraft.categorySuggestion!.name.toLowerCase());
+          if(!existing)throw new Error("The suggested category already exists but could not be loaded.");
+          categoryId=existing.id;setCategories(list.categories);
+        }else if(!categoryResponse.ok||!categoryResult.category)throw new Error("Unable to create the suggested category.");
+        else{categoryId=categoryResult.category.id;setCategories(current=>[...current,categoryResult.category!]);}
+        setSelectedCategoryId(categoryId??"");
+      }
+      if(!aiNoteSaved){
+        const response=await fetch("/api/notes",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+          workspaceId:activeWorkspaceId,title:aiDraftTitle,content:aiDraftContent,categoryId
+        })});
+        const result=await response.json() as {note?:Note};
+        if(!response.ok||!result.note)throw new Error("Unable to save the note.");
+        savedNoteId=result.note!.id;setNotes(current=>[result.note!,...current]);setAiSavedNoteId(savedNoteId);setAiNoteSaved(true);
+      }
+      const hasCalendarItems=Boolean(aiDraft.events.length||aiDraft.reminders.length||aiDraft.tasks.some(task=>task.dueLocal));
+      if(hasCalendarItems&&!aiItemsCreated){
+        const itemsSaved=await createAiItems(savedNoteId);
+        if(!itemsSaved)return;
+      }
+      setAiModalOpen(false);setAiDraft(null);setAiInput("");setOcrFile(null);setAiInput("");
+      pushToast(hasCalendarItems?"Note and calendar items saved":"Note saved");
+    }catch(error){setAiError(error instanceof Error?error.message:"Unable to save this note.");}
+    finally{setAiSavingNote(false);}
+  }
+
+  async function createAiItems(linkedNoteId:string|null=aiSavedNoteId):Promise<boolean> {
+    if(!aiDraft||!activeWorkspaceId)return false;
+    if(aiItemsCreated)return true;
+    if(aiCreatingItems)return false;
+    setAiCreatingItems(true);setAiError("");
+    const completed=new Set(aiCreatedItems);
+    try{
+      for(let index=0;index<aiDraft.events.length;index++){
+        const event=aiDraft.events[index];
+        const eventKey="event:"+index;
+        let eventId:string|undefined;
+        if(!completed.has(eventKey)){
+          const response=await fetch("/api/events",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+            workspaceId:activeWorkspaceId,title:event.title,description:event.description,
+            startsAt:zonedDateTimeToIso(event.startLocal,event.timezone),endsAt:zonedDateTimeToIso(event.endLocal,event.timezone),timezone:event.timezone,
+            linkedNoteId
+          })});
+          const result=await response.json() as {event?:CalendarEvent};
+          if(!response.ok||!result.event)throw new Error("Unable to create event: "+event.title);
+          eventId=result.event.id;setAiCreatedEventIds(current=>({...current,[index]:result.event!.id}));completed.add(eventKey);setEvents(current=>[...current,result.event!].sort((a,b)=>a.startsAt.localeCompare(b.startsAt)));setAiCreatedItems([...completed]);
+        }else{
+          eventId=aiCreatedEventIds[index]??events.find(item=>item.title===event.title&&item.startsAt===zonedDateTimeToIso(event.startLocal,event.timezone))?.id;
+        }
+        if(event.reminderLocal&&!completed.has("event-reminder:"+index)&&eventId){
+          const reminderResponse=await fetch("/api/reminders",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+            workspaceId:activeWorkspaceId,eventId,title:event.title,dueAt:zonedDateTimeToIso(event.reminderLocal,event.timezone),timezone:event.timezone
+          })});
+          if(!reminderResponse.ok)throw new Error("Event created, but its reminder could not be saved.");
+          completed.add("event-reminder:"+index);setAiCreatedItems([...completed]);
+        }
+      }
+      const standalone=[...aiDraft.reminders.map(item=>({title:item.title,dueLocal:item.dueLocal,timezone:item.timezone,key:"reminder:"+item.title+":"+item.dueLocal})),...aiDraft.tasks.filter(item=>item.dueLocal).map(item=>({title:item.title,dueLocal:item.dueLocal!,timezone:aiDraft.timezone,key:"task:"+item.title+":"+item.dueLocal}))];
+      for(const reminder of standalone){
+        if(completed.has(reminder.key))continue;
+        const response=await fetch("/api/reminders",{method:"POST",credentials:"same-origin",headers:{"content-type":"application/json"},body:JSON.stringify({
+          workspaceId:activeWorkspaceId,title:reminder.title,dueAt:zonedDateTimeToIso(reminder.dueLocal,reminder.timezone),timezone:reminder.timezone
+        })});
+        if(!response.ok)throw new Error("Unable to create reminder: "+reminder.title);
         completed.add(reminder.key);setAiCreatedItems([...completed]);
       }
       setAiItemsCreated(true);setCalendarRefresh(value=>value+1);return true;
