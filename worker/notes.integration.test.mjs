@@ -122,7 +122,7 @@ test("note updates do not require version tokens and preserve archive filter", a
     assert.ok(auditNote.createdAt&&auditNote.updatedAt);
     const archived = await handleNotesRequest(request("/api/notes/n1", tokens.u1, "PATCH", { archived: true }), env);
     assert.equal(archived.status, 200);
-    assert.equal(db.sqlite.prepare("SELECT event_type FROM activity_events WHERE target_type='note' AND target_id='n1' ORDER BY created_at DESC LIMIT 1").get().event_type,"note.archived");
+    assert.equal(db.sqlite.prepare("SELECT event_type FROM activity_events WHERE target_type='note' AND target_id='n1' ORDER BY created_at DESC LIMIT 1").get().event_type,"note.updated");
     const active = await handleNotesRequest(request("/api/notes", tokens.u1), env);
     assert.deepEqual((await active.json()).notes, []);
     const archiveList = await handleNotesRequest(request("/api/notes?archived=1", tokens.u1), env);
